@@ -187,8 +187,8 @@ namespace Google.Apis.Upload
                 if (isFinalChunk && totalKnownSize.HasValue && totalKnownSize.Value != chunkStart + chunkLength)
                 {
                     throw new ArgumentException(
-                    $"The specified {nameof(totalKnownSize)} ({totalKnownSize.Value} bytes) does not match the final total size ({chunkStart + chunkLength} bytes).",
-                    nameof(totalKnownSize));
+                        $"The specified {nameof(totalKnownSize)} ({totalKnownSize.Value} bytes) does not match the final total size ({chunkStart + chunkLength} bytes).",
+                        nameof(totalKnownSize));
                 }
 
                 if (chunkLength == 0 && isFinalChunk)

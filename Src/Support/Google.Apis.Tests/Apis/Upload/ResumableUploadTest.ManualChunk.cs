@@ -435,7 +435,7 @@ namespace Google.Apis.Tests.Apis.Upload
         }
 
         [Fact]
-        public async Task TestManualChunkOperations_CanceledToken_ThrowsTaskCanceledException()
+        public async Task TestManualChunkOperations_CanceledToken_ThrowsOperationCanceledException()
         {
             using (var server = new ManualChunkServer(_server))
             using (var service = new MockClientService(server.HttpPrefix))
