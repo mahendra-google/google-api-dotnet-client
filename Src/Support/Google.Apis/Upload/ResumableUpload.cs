@@ -164,7 +164,7 @@ namespace Google.Apis.Upload
                 }
                 else
                 {
-                    var uploadBuffer = new UploadBuffer(this, ChunkSize);
+                    var uploadBuffer = new UploadBuffer(this, ChunkSize + 1);
                     bool reachedEof = await uploadBuffer.PopulateFromStreamAsync(chunkStream, cancellationToken).ConfigureAwait(false);
                     if (!reachedEof)
                     {
@@ -182,13 +182,20 @@ namespace Google.Apis.Upload
                         $"Intermediate chunk size ({chunkLength} bytes) must be a positive multiple of 256 KiB (262,144 bytes). " +
                         "Only the final chunk can have an arbitrary byte size.", nameof(chunkStream));
                 }
-                if (chunkLength == 0 && isFinalChunk)
-                {
-                    long totalBytes = totalKnownSize ?? (rangeStart ?? BytesServerReceived);
-                    return await FinalizeUploadAsync(totalBytes, cancellationToken).ConfigureAwait(false);
-                }
 
                 long chunkStart = rangeStart ?? BytesServerReceived;
+                if (isFinalChunk && totalKnownSize.HasValue && totalKnownSize.Value != chunkStart + chunkLength)
+                {
+                    throw new ArgumentException(
+                    $"The specified {nameof(totalKnownSize)} ({totalKnownSize.Value} bytes) does not match the final total size ({chunkStart + chunkLength} bytes).",
+                    nameof(totalKnownSize));
+                }
+
+                if (chunkLength == 0 && isFinalChunk)
+                {
+                    return await FinalizeUploadAsync(chunkStart, cancellationToken).ConfigureAwait(false);
+                }
+
                 long chunkEnd = chunkStart + chunkLength - 1;
 
                 string totalLengthStr;
@@ -239,6 +246,12 @@ namespace Google.Apis.Upload
                 {
                     throw await ExceptionForResponseAsync(response).ConfigureAwait(false);
                 }
+            }
+            catch (OperationCanceledException ex)
+            {
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", UploadUri);
+                UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
+                throw;
             }
             catch (Exception ex)
             {
@@ -303,6 +316,12 @@ namespace Google.Apis.Upload
                 {
                     throw await ExceptionForResponseAsync(response).ConfigureAwait(false);
                 }
+            }
+            catch (OperationCanceledException ex)
+            {
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", UploadUri);
+                UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
+                throw;
             }
             catch (Exception ex)
             {
@@ -375,6 +394,12 @@ namespace Google.Apis.Upload
                 {
                     throw await ExceptionForResponseAsync(response).ConfigureAwait(false);
                 }
+            }
+            catch (OperationCanceledException ex)
+            {
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", UploadUri);
+                UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
+                throw;
             }
             catch (Exception ex)
             {

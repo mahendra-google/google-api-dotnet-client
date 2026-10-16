@@ -391,5 +391,77 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.IsType<GoogleApiException>(statusProgress.Exception);
             }
         }
+
+        [Fact]
+        public async Task TestUploadChunk_NonSeekableStream_ExactChunkSize_Success()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                var nonSeekableStream = new UnknownSizeMemoryStream(chunkData);
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, nonSeekableStream);
+                uploader.ChunkSize = ResumableUpload.MinimumChunkMultiple; // Stream length == ChunkSize
+
+                var progress = await uploader.UploadChunkAsync(nonSeekableStream, isFinalChunk: false);
+
+                Assert.Equal(UploadStatus.Uploading, progress.Status);
+                Assert.Equal(ResumableUpload.MinimumChunkMultiple, progress.BytesSent);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_MismatchedTotalKnownSizeOnFinalChunk_ReturnsFailedProgress()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+
+                byte[] finalData = new byte[100];
+                using var chunkStream = new MemoryStream(finalData);
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, chunkStream);
+
+                var progress = await uploader.UploadChunkAsync(chunkStream, isFinalChunk: true, totalKnownSize: 200);
+
+                Assert.Equal(UploadStatus.Failed, progress.Status);
+                Assert.IsType<ArgumentException>(progress.Exception);
+                Assert.Empty(server.ReceivedContentRanges);
+            }
+        }
+
+        [Fact]
+        public async Task TestManualChunkOperations_CanceledToken_ThrowsTaskCanceledException()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+
+                using var cts = new System.Threading.CancellationTokenSource();
+                cts.Cancel();
+
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                using var stream = new MemoryStream(chunkData);
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    uploader.UploadChunkAsync(stream, isFinalChunk: false, cancellationToken: cts.Token));
+                Assert.Equal(UploadStatus.Failed, uploader.GetProgress().Status);
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    uploader.FinalizeUploadAsync(ResumableUpload.MinimumChunkMultiple, cts.Token));
+                Assert.Equal(UploadStatus.Failed, uploader.GetProgress().Status);
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    uploader.QueryUploadStatusAsync(cts.Token));
+                Assert.Equal(UploadStatus.Failed, uploader.GetProgress().Status);
+            }
+        }
     }
 }
