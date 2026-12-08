@@ -63,12 +63,6 @@ namespace Google.Apis.Upload
         /// </summary>
         internal int BufferSize = 4 * KB;
 
-        /// <summary>
-        /// The minimum chunk size multiple.
-        /// All intermediate chunks must be a multiple of this size.
-        /// </summary>
-        public const int MinimumChunkMultiple = 256 * KB;
-
         /// <summary>Indicates the stream's size is unknown.</summary>
         private const int UnknownSize = -1;
         /// <summary>Content-Range header value for the body upload of zero length files.</summary>
@@ -1099,7 +1093,7 @@ namespace Google.Apis.Upload
         /// <remarks>
         /// <para>
         /// Non-final chunks (<paramref name="isFinalChunk"/> is <c>false</c>) must have a byte length that is an exact multiple
-        /// of 256 KiB (<see cref="MinimumChunkMultiple"/>, 262,144 bytes). The final chunk (<paramref name="isFinalChunk"/> is <c>true</c>)
+        /// of 256 KiB (<see cref="MinimumChunkSize"/>, 262,144 bytes). The final chunk (<paramref name="isFinalChunk"/> is <c>true</c>)
         /// may be of any arbitrary byte size.
         /// </para>
         /// <para>
@@ -1162,7 +1156,7 @@ namespace Google.Apis.Upload
                     chunkLength = bufferedLength;
                 }
 
-                if (!isFinalChunk && (chunkLength <= 0 || chunkLength % MinimumChunkMultiple != 0))
+                if (!isFinalChunk && (chunkLength <= 0 || chunkLength % MinimumChunkSize != 0))
                 {
                     throw new ArgumentException(
                         $"Intermediate chunk size ({chunkLength} bytes) must be a positive multiple of 256 KiB (262,144 bytes). " +

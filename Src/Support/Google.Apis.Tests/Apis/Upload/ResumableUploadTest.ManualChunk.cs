@@ -87,7 +87,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.NotNull(sessionUri);
 
                 // 256 KiB chunk
-                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 for (int i = 0; i < chunkData.Length; i++)
                 {
                     chunkData[i] = (byte)(i % 256);
@@ -98,9 +98,9 @@ namespace Google.Apis.Tests.Apis.Upload
                 var progress = await uploader.UploadChunkAsync(chunkStream, isFinalChunk: false);
 
                 Assert.Equal(UploadStatus.Uploading, progress.Status);
-                Assert.Equal(ResumableUpload.MinimumChunkMultiple, progress.BytesSent);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, progress.BytesSent);
                 Assert.Single(server.ReceivedContentRanges);
-                Assert.Equal($"bytes 0-{ResumableUpload.MinimumChunkMultiple - 1}/*", server.ReceivedContentRanges[0]);
+                Assert.Equal($"bytes 0-{ResumableUpload.MinimumChunkSize - 1}/*", server.ReceivedContentRanges[0]);
                 Assert.Equal(chunkData, server.ReceivedBytes.ToArray());
             }
         }
@@ -162,21 +162,21 @@ namespace Google.Apis.Tests.Apis.Upload
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
 
                 // Chunk 1: 256 KiB
-                byte[] chunk1 = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunk1 = new byte[ResumableUpload.MinimumChunkSize];
                 using (var stream1 = new MemoryStream(chunk1))
                 {
                     var p1 = await uploader.UploadChunkAsync(stream1, isFinalChunk: false);
                     Assert.Equal(UploadStatus.Uploading, p1.Status);
-                    Assert.Equal(ResumableUpload.MinimumChunkMultiple, p1.BytesSent);
+                    Assert.Equal(ResumableUpload.MinimumChunkSize, p1.BytesSent);
                 }
 
                 // Chunk 2: 512 KiB (2 * 256 KiB)
-                byte[] chunk2 = new byte[2 * ResumableUpload.MinimumChunkMultiple];
+                byte[] chunk2 = new byte[2 * ResumableUpload.MinimumChunkSize];
                 using (var stream2 = new MemoryStream(chunk2))
                 {
                     var p2 = await uploader.UploadChunkAsync(stream2, isFinalChunk: false);
                     Assert.Equal(UploadStatus.Uploading, p2.Status);
-                    Assert.Equal(3 * ResumableUpload.MinimumChunkMultiple, p2.BytesSent);
+                    Assert.Equal(3 * ResumableUpload.MinimumChunkSize, p2.BytesSent);
                 }
 
                 // Chunk 3: 50 bytes (Final chunk)
@@ -185,13 +185,13 @@ namespace Google.Apis.Tests.Apis.Upload
                 {
                     var p3 = await uploader.UploadChunkAsync(stream3, isFinalChunk: true);
                     Assert.Equal(UploadStatus.Completed, p3.Status);
-                    Assert.Equal(3 * ResumableUpload.MinimumChunkMultiple + 50, p3.BytesSent);
+                    Assert.Equal(3 * ResumableUpload.MinimumChunkSize + 50, p3.BytesSent);
                 }
 
                 Assert.Equal(3, server.ReceivedContentRanges.Count);
-                Assert.Equal($"bytes 0-{ResumableUpload.MinimumChunkMultiple - 1}/*", server.ReceivedContentRanges[0]);
-                Assert.Equal($"bytes {ResumableUpload.MinimumChunkMultiple}-{3 * ResumableUpload.MinimumChunkMultiple - 1}/*", server.ReceivedContentRanges[1]);
-                Assert.Equal($"bytes {3 * ResumableUpload.MinimumChunkMultiple}-{3 * ResumableUpload.MinimumChunkMultiple + 49}/{3 * ResumableUpload.MinimumChunkMultiple + 50}", server.ReceivedContentRanges[2]);
+                Assert.Equal($"bytes 0-{ResumableUpload.MinimumChunkSize - 1}/*", server.ReceivedContentRanges[0]);
+                Assert.Equal($"bytes {ResumableUpload.MinimumChunkSize}-{3 * ResumableUpload.MinimumChunkSize - 1}/*", server.ReceivedContentRanges[1]);
+                Assert.Equal($"bytes {3 * ResumableUpload.MinimumChunkSize}-{3 * ResumableUpload.MinimumChunkSize + 49}/{3 * ResumableUpload.MinimumChunkSize + 50}", server.ReceivedContentRanges[2]);
             }
         }
 
@@ -204,7 +204,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
                 var sessionUri = await tmpUploader.InitiateSessionAsync();
 
-                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 var callerStream = new MemoryStream(chunkData);
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, callerStream);
 
@@ -216,7 +216,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.True(callerStream.CanRead);
                 Assert.True(callerStream.CanSeek);
                 callerStream.Position = 0;
-                Assert.Equal(ResumableUpload.MinimumChunkMultiple, callerStream.Length);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, callerStream.Length);
             }
         }
 
@@ -229,14 +229,14 @@ namespace Google.Apis.Tests.Apis.Upload
                 var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
                 var sessionUri = await tmpUploader.InitiateSessionAsync();
 
-                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 var nonSeekableStream = new UnknownSizeMemoryStream(chunkData);
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, nonSeekableStream);
 
                 var progress = await uploader.UploadChunkAsync(nonSeekableStream, isFinalChunk: false);
 
                 Assert.Equal(UploadStatus.Uploading, progress.Status);
-                Assert.Equal(ResumableUpload.MinimumChunkMultiple, progress.BytesSent);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, progress.BytesSent);
             }
         }
 
@@ -251,19 +251,19 @@ namespace Google.Apis.Tests.Apis.Upload
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
 
                 // Send 256 KiB intermediate chunk
-                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 using (var stream = new MemoryStream(chunkData))
                 {
                     await uploader.UploadChunkAsync(stream, isFinalChunk: false);
                 }
 
                 // Finalize session with zero-byte finalization
-                var finalizeProgress = await uploader.FinalizeUploadAsync(ResumableUpload.MinimumChunkMultiple);
+                var finalizeProgress = await uploader.FinalizeUploadAsync(ResumableUpload.MinimumChunkSize);
 
                 Assert.Equal(UploadStatus.Completed, finalizeProgress.Status);
-                Assert.Equal(ResumableUpload.MinimumChunkMultiple, finalizeProgress.BytesSent);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, finalizeProgress.BytesSent);
                 Assert.Equal(2, server.ReceivedContentRanges.Count);
-                Assert.Equal($"bytes */{ResumableUpload.MinimumChunkMultiple}", server.ReceivedContentRanges[1]);
+                Assert.Equal($"bytes */{ResumableUpload.MinimumChunkSize}", server.ReceivedContentRanges[1]);
             }
         }
 
@@ -278,7 +278,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
 
                 // Send 256 KiB chunk
-                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 using (var stream = new MemoryStream(chunkData))
                 {
                     await uploader.UploadChunkAsync(stream, isFinalChunk: false);
@@ -287,7 +287,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 // Query current upload status and commited byte offset on the server
                 var progress = await uploader.QueryUploadStatusAsync();
 
-                Assert.Equal(ResumableUpload.MinimumChunkMultiple, progress.BytesSent);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, progress.BytesSent);
                 Assert.Equal(2, server.ReceivedContentRanges.Count);
                 Assert.Equal("bytes */*", server.ReceivedContentRanges[1]);
             }
@@ -299,7 +299,7 @@ namespace Google.Apis.Tests.Apis.Upload
             using (var service = new MockClientService("http://localhost/"))
             {
                 var uploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
-                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 using var stream = new MemoryStream(chunkData);
 
                 var progress = await uploader.UploadChunkAsync(stream, isFinalChunk: false);
@@ -328,16 +328,16 @@ namespace Google.Apis.Tests.Apis.Upload
 
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
 
-                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 using var stream = new MemoryStream(chunkData);
 
                 var progress = uploader.UploadChunk(stream, isFinalChunk: false);
                 Assert.Equal(UploadStatus.Uploading, progress.Status);
 
                 var status = uploader.QueryUploadStatus();
-                Assert.Equal(ResumableUpload.MinimumChunkMultiple, status.BytesSent);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, status.BytesSent);
 
-                var finalProgress = uploader.FinalizeUpload(ResumableUpload.MinimumChunkMultiple);
+                var finalProgress = uploader.FinalizeUpload(ResumableUpload.MinimumChunkSize);
                 Assert.Equal(UploadStatus.Completed, finalProgress.Status);
             }
         }
@@ -372,7 +372,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 var sessionUri = await tmpUploader.InitiateSessionAsync();
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
 
-                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 using var stream = new MemoryStream(chunkData);
 
                 var chunkProgress = await uploader.UploadChunkAsync(stream, isFinalChunk: false);
@@ -380,7 +380,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Equal(UploadStatus.Failed, chunkProgress.Status);
                 Assert.IsType<GoogleApiException>(chunkProgress.Exception);
 
-                var finalizeProgress = await uploader.FinalizeUploadAsync(ResumableUpload.MinimumChunkMultiple);
+                var finalizeProgress = await uploader.FinalizeUploadAsync(ResumableUpload.MinimumChunkSize);
                 Assert.NotNull(finalizeProgress);
                 Assert.Equal(UploadStatus.Failed, finalizeProgress.Status);
                 Assert.IsType<GoogleApiException>(finalizeProgress.Exception);
@@ -401,15 +401,15 @@ namespace Google.Apis.Tests.Apis.Upload
                 var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
                 var sessionUri = await tmpUploader.InitiateSessionAsync();
 
-                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 var nonSeekableStream = new UnknownSizeMemoryStream(chunkData);
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, nonSeekableStream);
-                uploader.ChunkSize = ResumableUpload.MinimumChunkMultiple; // Stream length == ChunkSize
+                uploader.ChunkSize = ResumableUpload.MinimumChunkSize; // Stream length == ChunkSize
 
                 var progress = await uploader.UploadChunkAsync(nonSeekableStream, isFinalChunk: false);
 
                 Assert.Equal(UploadStatus.Uploading, progress.Status);
-                Assert.Equal(ResumableUpload.MinimumChunkMultiple, progress.BytesSent);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, progress.BytesSent);
             }
         }
 
@@ -447,7 +447,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 using var cts = new System.Threading.CancellationTokenSource();
                 cts.Cancel();
 
-                byte[] chunkData = new byte[ResumableUpload.MinimumChunkMultiple];
+                byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 using var stream = new MemoryStream(chunkData);
 
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
@@ -455,7 +455,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Equal(UploadStatus.Failed, uploader.GetProgress().Status);
 
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                    uploader.FinalizeUploadAsync(ResumableUpload.MinimumChunkMultiple, cts.Token));
+                    uploader.FinalizeUploadAsync(ResumableUpload.MinimumChunkSize, cts.Token));
                 Assert.Equal(UploadStatus.Failed, uploader.GetProgress().Status);
 
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
