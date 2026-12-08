@@ -166,7 +166,7 @@ namespace Google.Apis.Upload
         /// Gets or sets the resumable session URI. 
         /// See https://developers.google.com/drive/manage-uploads#save-session-uri" for more details.
         /// </summary>
-        protected internal Uri UploadUri { get; set; }
+        internal Uri UploadUri { get; set; }
 
         /// <summary>Gets or sets the amount of bytes the server had received so far.</summary>
         private long BytesServerReceived { get; set; }
