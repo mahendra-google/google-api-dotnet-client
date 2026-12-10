@@ -341,7 +341,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Equal(UploadStatus.Completed, finalProgress.Status);
             }
         }
-         
+
         [Fact]
         public async Task TestUploadChunk_ZeroByteIntermediateChunk_ReturnsFailedProgress()
         {
@@ -385,7 +385,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Equal(UploadStatus.Failed, finalizeProgress.Status);
                 Assert.IsType<GoogleApiException>(finalizeProgress.Exception);
 
-                var statusProgress = await uploader.QueryUploadStatusAsync();             
+                var statusProgress = await uploader.QueryUploadStatusAsync();
                 Assert.NotNull(statusProgress);
                 Assert.Equal(UploadStatus.Failed, statusProgress.Status);
                 Assert.IsType<GoogleApiException>(statusProgress.Exception);
