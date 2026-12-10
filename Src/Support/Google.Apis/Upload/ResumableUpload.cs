@@ -1192,7 +1192,6 @@ namespace Google.Apis.Upload
 
                 using var request = new HttpRequestMessage(HttpMethod.Put, UploadUri);
                 request.Content = content;
-                request.Content.Headers.Remove("Content-Range");
                 request.Content.Headers.TryAddWithoutValidation("Content-Range", $"bytes {chunkStart}-{chunkEnd}/{totalLengthStr}");
 
                 if (isFinalChunk)
