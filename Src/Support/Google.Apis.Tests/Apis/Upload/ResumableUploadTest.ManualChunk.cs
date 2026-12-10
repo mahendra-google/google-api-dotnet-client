@@ -55,8 +55,8 @@ namespace Google.Apis.Tests.Apis.Upload
                         var data = bytesStream.ToArray();
                         ReceivedBytes.AddRange(data);
 
-                        // If Content-Range contains /* (intermediate chunk) or bytes */* (status query), return 308
-                        if (contentRange != null && (contentRange.EndsWith("/*") || contentRange == "bytes */*"))
+                        // If Content-Range ends with /*, it covers both intermediate chunks ("bytes a-b/*") and status queries ("bytes */*"), return 308.
+                        if (contentRange != null && (contentRange.EndsWith("/*", StringComparison.Ordinal)))
                         {
                             response.StatusCode = 308;
                             if (ReceivedBytes.Count > 0)
