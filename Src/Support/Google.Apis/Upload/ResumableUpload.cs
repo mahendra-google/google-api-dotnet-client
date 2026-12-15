@@ -1049,7 +1049,7 @@ namespace Google.Apis.Upload
 
         #endregion Upload Implementation
 
-        #region Manual Chunk Upload
+        #region Manual Chunk Upload Implementation
 
         /// <summary>
         /// A stream wrapper that delegates all operations to an underlying stream but does not dispose it.
@@ -1127,6 +1127,7 @@ namespace Google.Apis.Upload
             {
                 throw new ArgumentOutOfRangeException(nameof(rangeStart), "Range start must be non-negative.");
             }
+            bool finalizeWithoutData = false;
             try
             {
                 if (UploadUri == null)
@@ -1173,6 +1174,8 @@ namespace Google.Apis.Upload
 
                 if (chunkLength == 0 && isFinalChunk)
                 {
+                    content?.Dispose();
+                    finalizeWithoutData = true;
                     return await FinalizeUploadAsync(chunkStart, cancellationToken).ConfigureAwait(false);
                 }
 
@@ -1225,6 +1228,10 @@ namespace Google.Apis.Upload
                 {
                     throw await ExceptionForResponseAsync(response).ConfigureAwait(false);
                 }
+            }
+            catch (OperationCanceledException) when (finalizeWithoutData)
+            {
+                throw;
             }
             catch (OperationCanceledException ex)
             {

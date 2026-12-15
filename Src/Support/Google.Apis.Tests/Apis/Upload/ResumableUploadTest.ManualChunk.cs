@@ -463,5 +463,30 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Equal(UploadStatus.Failed, uploader.GetProgress().Status);
             }
         }
+
+        [Fact]
+        public async Task TestUploadChunk_CanceledZeroByteFinalChunk_ReportsProgressOnce()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+
+                var events = new List<IUploadProgress>();
+                uploader.ProgressChanged += events.Add;
+
+                using var cts = new System.Threading.CancellationTokenSource();
+                cts.Cancel();
+                using var empty = new MemoryStream();
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+           uploader.UploadChunkAsync(empty, isFinalChunk: true, totalKnownSize: 0, rangeStart: 0, cancellationToken: cts.Token));
+
+                var failed = Assert.Single(events);
+                Assert.Equal(UploadStatus.Failed, failed.Status);
+            }
+        }
     }
 }
