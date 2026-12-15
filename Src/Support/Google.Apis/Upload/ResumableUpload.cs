@@ -1101,7 +1101,9 @@ namespace Google.Apis.Upload
         /// is <c>null</c>, the internal server received byte offset (<see cref="BytesServerReceived"/>) is used.
         /// </para>
         /// <para>
-        /// The provided <paramref name="chunkStream"/> will not be closed or disposed by this operation.
+        /// If the upload fails, a seekable <paramref name="chunkStream"/> is repositioned to where the chunk starts, so the
+        /// call can be retried with the same stream. If the server persists only part of the chunk, the stream is positioned
+        /// at the first byte that was not persisted. An empty final chunk requires <paramref name="totalKnownSize"/>.
         /// </para>
         /// </remarks>
         /// <param name="chunkStream">The stream containing data for this chunk. Must not be null.</param>
@@ -1128,6 +1130,8 @@ namespace Google.Apis.Upload
                 throw new ArgumentOutOfRangeException(nameof(rangeStart), "Range start must be non-negative.");
             }
             bool finalizeWithoutData = false;
+            long startPosition = chunkStream.CanSeek ? chunkStream.Position : -1;
+            bool streamPositionHandled = false;
             try
             {
                 if (UploadUri == null)
@@ -1172,6 +1176,16 @@ namespace Google.Apis.Upload
                         nameof(totalKnownSize));
                 }
 
+                if (chunkLength == 0 && isFinalChunk && !totalKnownSize.HasValue)
+                {
+                    // An empty final chunk finalizes the object. Require the caller to state the total size so that a
+                    // consumed or un-rewound stream can never silently truncate the object.
+                    content?.Dispose();
+                    throw new ArgumentException(
+                        "The final chunk is empty. To finalize without further data, pass totalKnownSize or call FinalizeUploadAsync. " +
+                        "If you are retrying a failed chunk, make sure the stream is positioned at the start of the chunk.",
+                        nameof(chunkStream));
+                }
                 if (chunkLength == 0 && isFinalChunk)
                 {
                     content?.Dispose();
@@ -1211,6 +1225,14 @@ namespace Google.Apis.Upload
                     string range = response.Headers.TryGetValues("Range", out var values) ? values.FirstOrDefault() : null;
                     BytesServerReceived = GetNextByte(range);
                     BytesClientSent = BytesServerReceived;
+                    if (startPosition >= 0 && BytesServerReceived != chunkStart + chunkLength)
+                    {
+                        // The server persisted only part of the chunk: move to the first byte it did not persist, so
+                        // the caller can resend the rest with rangeStart = BytesSent.
+                        long persistedFromChunk = Math.Max(0, Math.Min(chunkLength, BytesServerReceived - chunkStart));
+                        chunkStream.Position = startPosition + persistedFromChunk;
+                    }
+                    streamPositionHandled = true;
 
                     var progress = new ResumableUploadProgress(UploadStatus.Uploading, BytesServerReceived);
                     UpdateProgress(progress);
@@ -1218,6 +1240,7 @@ namespace Google.Apis.Upload
                 }
                 else if (response.IsSuccessStatusCode)
                 {
+                    streamPositionHandled = true;
                     StreamLength = chunkStart + chunkLength;
                     MediaCompleted(response);
                     var progress = new ResumableUploadProgress(UploadStatus.Completed, BytesServerReceived);
@@ -1247,6 +1270,14 @@ namespace Google.Apis.Upload
                 var progress = new ResumableUploadProgress(ex, BytesServerReceived);
                 UpdateProgress(progress);
                 return progress;
+            }
+            finally
+            {
+                // On any failure (exception, cancellation, error status), put the stream back where the chunk starts.
+                if (!streamPositionHandled && startPosition >= 0 && chunkStream.CanSeek)
+                {
+                    chunkStream.Position = startPosition;
+                }
             }
         }
 

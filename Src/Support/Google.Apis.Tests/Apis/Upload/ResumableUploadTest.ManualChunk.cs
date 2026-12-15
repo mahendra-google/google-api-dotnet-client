@@ -31,6 +31,8 @@ namespace Google.Apis.Tests.Apis.Upload
             public List<byte> ReceivedBytes { get; } = new List<byte>();
             public List<string> ReceivedContentRanges { get; } = new List<string>();
             public int? ForcedErrorStatusCode { get; set; }
+            /// <summary>If set, the server persists at most this many bytes in total (simulates a partial persist).</summary>
+            public int? MaxPersistedBytes { get; set; }
             public ManualChunkServer(TestServer server) : base(server) { }
 
             protected override async Task<IEnumerable<byte>> HandleCall(HttpListenerRequest request, HttpListenerResponse response)
@@ -53,6 +55,11 @@ namespace Google.Apis.Tests.Apis.Upload
                         var bytesStream = new MemoryStream();
                         await request.InputStream.CopyToAsync(bytesStream);
                         var data = bytesStream.ToArray();
+                        if (MaxPersistedBytes.HasValue && ReceivedBytes.Count + data.Length > MaxPersistedBytes.Value)
+                        {
+                            // Keep only the bytes that fit under the limit, so the 308 Range header reports a partial persist.
+                            Array.Resize(ref data, Math.Max(0, MaxPersistedBytes.Value - ReceivedBytes.Count));
+                        }
                         ReceivedBytes.AddRange(data);
 
                         // If Content-Range ends with /*, it covers both intermediate chunks ("bytes a-b/*") and status queries ("bytes */*"), return 308.
@@ -486,6 +493,71 @@ namespace Google.Apis.Tests.Apis.Upload
 
                 var failed = Assert.Single(events);
                 Assert.Equal(UploadStatus.Failed, failed.Status);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_FailedFinalChunk_RestoresStreamPositionAndRetryUploadsAllBytes()
+        {
+            using (var server = new ManualChunkServer(_server) { ForcedErrorStatusCode = 410 })
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+
+                byte[] finalData = Encoding.UTF8.GetBytes("final bytes of the object");
+                using var stream = new MemoryStream(finalData);
+
+                var failed = await uploader.UploadChunkAsync(stream, isFinalChunk: true, rangeStart: 0);
+                Assert.Equal(UploadStatus.Failed, failed.Status);
+                Assert.Equal(0, stream.Position);
+
+                server.ForcedErrorStatusCode = null;
+                var retry = await uploader.UploadChunkAsync(stream, isFinalChunk: true, rangeStart: 0);
+
+                Assert.Equal(UploadStatus.Completed, retry.Status);
+                Assert.Equal(finalData, server.ReceivedBytes.ToArray());
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_EmptyFinalChunkWithoutTotalSize_DoesNotFinalize()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+
+                using var consumed = new MemoryStream(new byte[100]);
+                consumed.Position = consumed.Length; // e.g. written but not rewound
+
+                var progress = await uploader.UploadChunkAsync(consumed, isFinalChunk: true, rangeStart: 0);
+
+                Assert.Equal(UploadStatus.Failed, progress.Status);
+                Assert.IsType<ArgumentException>(progress.Exception);
+                Assert.Empty(server.ReceivedContentRanges);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_PartialPersist_RepositionsStreamToFirstUnpersistedByte()
+        {
+            using (var server = new ManualChunkServer(_server) { MaxPersistedBytes = ResumableUpload.MinimumChunkSize })
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+
+                using var stream = new MemoryStream(new byte[2 * ResumableUpload.MinimumChunkSize]);
+                var progress = await uploader.UploadChunkAsync(stream, isFinalChunk: false);
+
+                Assert.Equal(UploadStatus.Uploading, progress.Status);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, progress.BytesSent);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, stream.Position);
             }
         }
     }
