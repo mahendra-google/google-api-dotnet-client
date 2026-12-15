@@ -56,7 +56,7 @@ namespace Google.Apis.Tests.Apis.Upload
                         ReceivedBytes.AddRange(data);
 
                         // If Content-Range ends with /*, it covers both intermediate chunks ("bytes a-b/*") and status queries ("bytes */*"), return 308.
-                        if (contentRange != null && (contentRange.EndsWith("/*", StringComparison.Ordinal)))
+                        if (contentRange != null && contentRange.EndsWith("/*", StringComparison.Ordinal))
                         {
                             response.StatusCode = 308;
                             if (ReceivedBytes.Count > 0)
@@ -482,7 +482,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 using var empty = new MemoryStream();
 
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-           uploader.UploadChunkAsync(empty, isFinalChunk: true, totalKnownSize: 0, rangeStart: 0, cancellationToken: cts.Token));
+                    uploader.UploadChunkAsync(empty, isFinalChunk: true, totalKnownSize: 0, rangeStart: 0, cancellationToken: cts.Token));
 
                 var failed = Assert.Single(events);
                 Assert.Equal(UploadStatus.Failed, failed.Status);

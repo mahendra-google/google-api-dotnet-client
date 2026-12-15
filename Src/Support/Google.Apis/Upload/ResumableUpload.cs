@@ -1230,7 +1230,9 @@ namespace Google.Apis.Upload
                 }
             }
             catch (OperationCanceledException) when (finalizeWithoutData)
-            {
+            { 
+                // The cancellation came from FinalizeUploadAsync (empty final chunk), which has already
+                // logged it and raised ProgressChanged. Rethrow without reporting it again.
                 throw;
             }
             catch (OperationCanceledException ex)
