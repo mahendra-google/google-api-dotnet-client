@@ -1101,6 +1101,7 @@ namespace Google.Apis.Upload
         /// is <c>null</c>, the internal server received byte offset (<see cref="BytesServerReceived"/>) is used.
         /// </para>
         /// <para>
+        /// The provided <paramref name="chunkStream"/> will not be closed or disposed by this operation.
         /// If the upload fails, a seekable <paramref name="chunkStream"/> is repositioned to where the chunk starts, so the
         /// call can be retried with the same stream. If the server persists only part of the chunk, the stream is positioned
         /// at the first byte that was not persisted. An empty final chunk requires <paramref name="totalKnownSize"/>.
@@ -1186,6 +1187,7 @@ namespace Google.Apis.Upload
                         "If you are retrying a failed chunk, make sure the stream is positioned at the start of the chunk.",
                         nameof(chunkStream));
                 }
+
                 if (chunkLength == 0 && isFinalChunk)
                 {
                     content?.Dispose();
@@ -1253,7 +1255,7 @@ namespace Google.Apis.Upload
                 }
             }
             catch (OperationCanceledException) when (finalizeWithoutData)
-            { 
+            {
                 // The cancellation came from FinalizeUploadAsync (empty final chunk), which has already
                 // logged it and raised ProgressChanged. Rethrow without reporting it again.
                 throw;
