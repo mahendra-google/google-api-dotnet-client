@@ -33,7 +33,7 @@ namespace Google.Apis.Tests.Apis.Upload
             public int? ForcedErrorStatusCode { get; set; }
             /// <summary>If set, the server persists at most this many bytes in total (simulates a partial persist).</summary>
             public int? MaxPersistedBytes { get; set; }
-            /// <summary>Set once the upload is finalized; afterwards every request is answered with 200 and the object.</summar>
+            /// <summary>Set once the upload is finalized; afterwards every request is answered with 200 and the object.</summary>
             public bool IsCompleted { get; private set; }
             private byte[] CompletedBody() =>
                 Encoding.UTF8.GetBytes($"{{\"id\":\"test-object\",\"size\":\"{ReceivedBytes.Count}\"}}");
@@ -86,6 +86,7 @@ namespace Google.Apis.Tests.Apis.Upload
                         IsCompleted = true;
                         response.StatusCode = 200;
                         return CompletedBody();
+
                     default:
                         throw new InvalidOperationException($"Unexpected request path: {request.Url.PathAndQuery}");
                 }
