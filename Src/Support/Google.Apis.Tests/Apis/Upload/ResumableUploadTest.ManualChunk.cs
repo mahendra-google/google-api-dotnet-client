@@ -560,5 +560,47 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Equal(ResumableUpload.MinimumChunkSize, stream.Position);
             }
         }
+
+        [Fact]
+        public async Task TestCreateFromUploadUri_ResumeAsyncBehaviorUnchanged()
+        {
+            // Pre-existing behavior: with no upload in progress, ResumeAsync() starts a regular upload
+            // (Starting event, data sent from offset 0) rather than querying the server first.
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+
+                byte[] content = Encoding.UTF8.GetBytes("whole content");
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, new MemoryStream(content));
+                var statuses = new List<UploadStatus>();
+                uploader.ProgressChanged += p => statuses.Add(p.Status);
+
+                var progress = await uploader.ResumeAsync();
+
+                Assert.Equal(UploadStatus.Completed, progress.Status);
+                Assert.Equal(UploadStatus.Starting, statuses[0]);
+                Assert.Equal($"bytes 0-{content.Length - 1}/{content.Length}", server.ReceivedContentRanges[0]);
+                Assert.Equal(content, server.ReceivedBytes.ToArray());
+            }
+        }
+
+        [Fact]
+        public async Task TestInitiateSessionAsync_ThenUploadChunkOnSameInstance_Works()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var uploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                await uploader.InitiateSessionAsync();
+
+                using var chunk = new MemoryStream(new byte[ResumableUpload.MinimumChunkSize]);
+                var progress = await uploader.UploadChunkAsync(chunk, isFinalChunk: false);
+
+                Assert.Equal(UploadStatus.Uploading, progress.Status);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, progress.BytesSent);
+            }
+        }
     }
 }

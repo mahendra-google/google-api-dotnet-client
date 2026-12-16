@@ -119,12 +119,11 @@ namespace Google.Apis.Upload
                 : base(contentStream, options)
             {
                 _initiatedUploadUri = uploadUri;
-                UploadUri = uploadUri;
+                ManualSessionUri = uploadUri;
             }
 
             public override Task<Uri> InitiateSessionAsync(CancellationToken cancellationToken = default(CancellationToken))
             {
-                UploadUri = _initiatedUploadUri;
                 return Task.FromResult(_initiatedUploadUri);
             }
         }
@@ -166,7 +165,7 @@ namespace Google.Apis.Upload
         /// Gets or sets the resumable session URI. 
         /// See https://developers.google.com/drive/manage-uploads#save-session-uri" for more details.
         /// </summary>
-        internal Uri UploadUri { get; set; }
+        private Uri UploadUri { get; set; }
 
         /// <summary>Gets or sets the amount of bytes the server had received so far.</summary>
         private long BytesServerReceived { get; set; }
@@ -1052,6 +1051,20 @@ namespace Google.Apis.Upload
         #region Manual Chunk Upload Implementation
 
         /// <summary>
+        /// The session URI used by the manual chunk operations when no regular upload is in progress. It is set by
+        /// <see cref="CreateFromUploadUri"/> and by <see cref="ResumableUpload{TRequest}.InitiateSessionAsync"/>, and is
+        /// kept separate from <see cref="UploadUri"/> so that <see cref="UploadAsync(CancellationToken)"/> and
+        /// <see cref="ResumeAsync(CancellationToken)"/> behave exactly as before.
+        /// </summary>
+        internal Uri ManualSessionUri { get; set; }
+
+        /// <summary>
+        /// The session URI for the manual chunk operations when a regular upload in progress, if any,
+        /// otherwise <see cref="ManualSessionUri"/>.
+        /// </summary>
+        private Uri ManualUploadUri => UploadUri ?? ManualSessionUri;
+
+        /// <summary>
         /// A stream wrapper that delegates all operations to an underlying stream but does not dispose it.
         /// </summary>
         private class NonDisposingStreamWrapper : Stream
@@ -1135,7 +1148,7 @@ namespace Google.Apis.Upload
             bool streamPositionHandled = false;
             try
             {
-                if (UploadUri == null)
+                if (ManualUploadUri == null)
                 {
                     throw new InvalidOperationException(
                         "Upload session has not been initiated. Call InitiateSessionAsync first or create via CreateFromUploadUri.");
@@ -1209,7 +1222,7 @@ namespace Google.Apis.Upload
                     totalLengthStr = totalKnownSize?.ToString() ?? "*";
                 }
 
-                using var request = new HttpRequestMessage(HttpMethod.Put, UploadUri);
+                using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
                 request.Content = content;
                 request.Content.Headers.TryAddWithoutValidation("Content-Range", $"bytes {chunkStart}-{chunkEnd}/{totalLengthStr}");
 
@@ -1218,7 +1231,7 @@ namespace Google.Apis.Upload
                     LastRequestExecuting?.Invoke(request);
                 }
 
-                Logger.Debug("ResumableUpload[{0}] - Uploading chunk bytes={1}-{2}/{3}", UploadUri, chunkStart, chunkEnd, totalLengthStr);
+                Logger.Debug("ResumableUpload[{0}] - Uploading chunk bytes={1}-{2}/{3}", ManualUploadUri, chunkStart, chunkEnd, totalLengthStr);
 
                 HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
@@ -1262,13 +1275,13 @@ namespace Google.Apis.Upload
             }
             catch (OperationCanceledException ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", UploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", ManualUploadUri);
                 UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
                 throw;
             }
             catch (Exception ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while uploading chunk", UploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while uploading chunk", ManualUploadUri);
                 var progress = new ResumableUploadProgress(ex, BytesServerReceived);
                 UpdateProgress(progress);
                 return progress;
@@ -1313,12 +1326,12 @@ namespace Google.Apis.Upload
             }
             try
             {
-                if (UploadUri == null)
+                if (ManualUploadUri == null)
                 {
                     throw new InvalidOperationException("Upload session has not been initiated.");
                 }
 
-                using var request = new HttpRequestMessage(HttpMethod.Put, UploadUri);
+                using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
                 request.SetEmptyContent().Headers.TryAddWithoutValidation("Content-Range", $"bytes */{totalSize}");
 
                 LastRequestExecuting?.Invoke(request);
@@ -1340,13 +1353,13 @@ namespace Google.Apis.Upload
             }
             catch (OperationCanceledException ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", UploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", ManualUploadUri);
                 UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
                 throw;
             }
             catch (Exception ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while finalizing media", UploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while finalizing media", ManualUploadUri);
                 var progress = new ResumableUploadProgress(ex, BytesServerReceived);
                 UpdateProgress(progress);
                 return progress;
@@ -1385,12 +1398,12 @@ namespace Google.Apis.Upload
         {
             try
             {
-                if (UploadUri == null)
+                if (ManualUploadUri == null)
                 {
                     throw new InvalidOperationException("Upload session has not been initiated.");
                 }
 
-                using var request = new HttpRequestMessage(HttpMethod.Put, UploadUri);
+                using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
                 request.SetEmptyContent().Headers.TryAddWithoutValidation("Content-Range", "bytes */*");
 
                 HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
@@ -1418,13 +1431,13 @@ namespace Google.Apis.Upload
             }
             catch (OperationCanceledException ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", UploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", ManualUploadUri);
                 UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
                 throw;
             }
             catch (Exception ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while querying upload status", UploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while querying upload status", ManualUploadUri);
                 var progress = new ResumableUploadProgress(ex, BytesServerReceived);
                 UpdateProgress(progress);
                 return progress;
@@ -1544,8 +1557,8 @@ namespace Google.Apis.Upload
             {
                 throw await ExceptionForResponseAsync(response).ConfigureAwait(false);
             }
-            UploadUri = response.Headers.Location;
-            return UploadUri;
+            ManualSessionUri = response.Headers.Location;
+            return ManualSessionUri;
         }
 
         /// <summary>Creates a request to initialize a request.</summary>
