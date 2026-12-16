@@ -94,6 +94,7 @@ namespace Google.Apis.Tests.Apis.Upload
                             }
                             return null;
                         }
+
                         // Otherwise it's a final chunk or finalize call
                         IsCompleted = true;
                         response.StatusCode = 200;
