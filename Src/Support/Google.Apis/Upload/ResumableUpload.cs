@@ -1059,10 +1059,39 @@ namespace Google.Apis.Upload
         internal Uri ManualSessionUri { get; set; }
 
         /// <summary>
-        /// The session URI for the manual chunk operations when a regular upload in progress, if any,
+        /// The session URI for the manual chunk operations: the URI of a regular upload in progress, if any,
         /// otherwise <see cref="ManualSessionUri"/>.
         /// </summary>
         private Uri ManualUploadUri => UploadUri ?? ManualSessionUri;
+
+        /// <summary>
+        /// Reads the object size reported in a successful (2xx) completion response, if present. Returns <c>null</c> if the body is empty, is not JSON, or has no size.
+        /// </summary>
+        private static async Task<long?> TryReadCompletedSizeAsync(HttpResponseMessage response)
+        {
+            if (response.Content is null)
+            {
+                return null;
+            }
+            try
+            {
+                string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    return null;
+                }
+                var sizeToken = Newtonsoft.Json.Linq.JObject.Parse(body)["size"];
+                return sizeToken is not null &&
+                    long.TryParse(sizeToken.ToString(), System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out long size)
+                    ? size
+                    : (long?)null;
+            }
+            catch (Newtonsoft.Json.JsonException)
+            {
+                return null;
+            }
+        }
 
         /// <summary>
         /// A stream wrapper that delegates all operations to an underlying stream but does not dispose it.
@@ -1418,7 +1447,8 @@ namespace Google.Apis.Upload
                 }
                 else if (response.IsSuccessStatusCode)
                 {
-                    StreamLength = StreamLength > 0 ? StreamLength : BytesServerReceived;
+                    long? serverSize = await TryReadCompletedSizeAsync(response).ConfigureAwait(false);
+                    StreamLength = serverSize ?? BytesServerReceived;
                     MediaCompleted(response);
                     var progress = new ResumableUploadProgress(UploadStatus.Completed, BytesServerReceived);
                     UpdateProgress(progress);
