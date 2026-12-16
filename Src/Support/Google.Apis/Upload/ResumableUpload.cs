@@ -1416,7 +1416,7 @@ namespace Google.Apis.Upload
         /// The returned <see cref="IUploadProgress"/> indicates the state of the session:
         /// <list type="bullet">
         /// <item><description><see cref="UploadStatus.Uploading"/> if the session is still in progress (<c>308 Resume Incomplete</c>), with <see cref="IUploadProgress.BytesSent"/> set to the committed byte offset.</description></item>
-        /// <item><description><see cref="UploadStatus.Completed"/> if the upload was already finalized on the server, with <see cref="IUploadProgress.BytesSent"/> the size reported by the server.</description></item>
+        /// <item><description><see cref="UploadStatus.Completed"/> if the upload was already finalized on the server, with <see cref="IUploadProgress.BytesSent"/> set to the object size reported by the server (or the last offset known to this instance if the server does not report a size).</description></item>
         /// <item><description><see cref="UploadStatus.Failed"/> if an error occurred, with <see cref="IUploadProgress.Exception"/> containing the cause of the failure.</description></item>
         /// </list>
         /// </para>
