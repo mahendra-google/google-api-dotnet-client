@@ -1343,7 +1343,15 @@ namespace Google.Apis.Upload
         /// Finalizes an active resumable upload session when all data bytes were already uploaded in prior intermediate chunks.
         /// </summary>
         /// <remarks>
+        /// <para>
         /// This sends an empty body request with a <c>Content-Range: bytes */TOTAL</c> header to commit and finalize the upload.
+        /// </para>
+        /// <para>
+        /// If the server has received fewer than <paramref name="totalSize"/> bytes, the upload is not finalized: the returned
+        /// progress has status <see cref="UploadStatus.Uploading"/> and <see cref="IUploadProgress.BytesSent"/> set to the number
+        /// of bytes the server has. Upload the missing bytes and call this method again. If the session was already finalized
+        /// with a different size, the returned progress has status <see cref="UploadStatus.Failed"/>.
+        /// </para>
         /// </remarks>
         /// <param name="totalSize">The total size of the uploaded object in bytes. Must be non-negative.</param>
         /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
@@ -1367,8 +1375,26 @@ namespace Google.Apis.Upload
 
                 HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
-                if (response.IsSuccessStatusCode)
+                if (response.StatusCode == (HttpStatusCode)308)
                 {
+                    // The server has fewer than totalSize bytes, so the upload was not finalized. Report how many bytes
+                    // it has, so the caller can upload the missing bytes and finalize again.
+                    string range = response.Headers.TryGetValues("Range", out var values) ? values.FirstOrDefault() : null;
+                    BytesServerReceived = GetNextByte(range);
+                    var progress = new ResumableUploadProgress(UploadStatus.Uploading, BytesServerReceived);
+                    UpdateProgress(progress);
+                    return progress;
+                }
+                else if (response.IsSuccessStatusCode)
+                {
+                    // A 2xx can also mean the session was already finalized (e.g. by another process) with a different
+                    // size; never report that as a successful finalization at totalSize.
+                    long? serverSize = await TryReadCompletedSizeAsync(response).ConfigureAwait(false);
+                    if (serverSize.HasValue && serverSize.Value != totalSize)
+                    {
+                        throw new InvalidOperationException(
+                            $"The upload session was already finalized with {serverSize.Value} bytes, not {totalSize} bytes.");
+                    }
                     StreamLength = totalSize;
                     MediaCompleted(response);
                     var progress = new ResumableUploadProgress(UploadStatus.Completed, totalSize);

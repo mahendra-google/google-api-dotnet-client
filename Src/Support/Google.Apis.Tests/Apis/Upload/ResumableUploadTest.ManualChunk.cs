@@ -35,6 +35,8 @@ namespace Google.Apis.Tests.Apis.Upload
             public int? MaxPersistedBytes { get; set; }
             /// <summary>Set once the upload is finalized; afterwards every request is answered with 200 and the object.</summary>
             public bool IsCompleted { get; private set; }
+            /// <summary>If set, finalize requests ("bytes */N") are answered with 308 and the persisted range instead of completing.</summary>
+            public bool FinalizeIncomplete { get; set; }
             private byte[] CompletedBody() =>
                 Encoding.UTF8.GetBytes($"{{\"id\":\"test-object\",\"size\":\"{ReceivedBytes.Count}\"}}");
             public ManualChunkServer(TestServer server) : base(server) { }
@@ -82,6 +84,16 @@ namespace Google.Apis.Tests.Apis.Upload
                             return null;
                         }
 
+                        // Simulates a finalize request when the server holds fewer than N bytes.
+                        if (FinalizeIncomplete && contentRange != null && contentRange.StartsWith("bytes */", StringComparison.Ordinal))
+                        {
+                            response.StatusCode = 308;
+                            if (ReceivedBytes.Count > 0)
+                            {
+                                response.AddHeader("Range", $"bytes 0-{ReceivedBytes.Count - 1}");
+                            }
+                            return null;
+                        }
                         // Otherwise it's a final chunk or finalize call
                         IsCompleted = true;
                         response.StatusCode = 200;
@@ -657,6 +669,50 @@ namespace Google.Apis.Tests.Apis.Upload
 
                 Assert.Equal(UploadStatus.Completed, status.Status);
                 Assert.Equal(100, status.BytesSent);
+            }
+        }
+
+        [Fact]
+        public async Task TestFinalizeUpload_ServerHasFewerBytes_ReturnsUploadingWithPersistedOffset()
+        {
+            using (var server = new ManualChunkServer(_server) { FinalizeIncomplete = true })
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+                using (var chunk = new MemoryStream(new byte[ResumableUpload.MinimumChunkSize]))
+                {
+                    await uploader.UploadChunkAsync(chunk, isFinalChunk: false);
+                }
+
+                // The caller claims 2 chunks were uploaded, but the server only has 1.
+                var progress = await uploader.FinalizeUploadAsync(2 * ResumableUpload.MinimumChunkSize);
+
+                Assert.Equal(UploadStatus.Uploading, progress.Status);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, progress.BytesSent);
+                Assert.Null(progress.Exception);
+            }
+        }
+
+        [Fact]
+        public async Task TestFinalizeUpload_SessionAlreadyFinalizedWithDifferentSize_ReturnsFailed()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                using (var last = new MemoryStream(new byte[100]))
+                {
+                    // Another process finalized the object at 100 bytes.
+                    await ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null).UploadChunkAsync(last, isFinalChunk: true, rangeStart: 0);
+                }
+
+                var progress = await ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null).FinalizeUploadAsync(200);
+
+                Assert.Equal(UploadStatus.Failed, progress.Status);
+                Assert.IsType<InvalidOperationException>(progress.Exception);
             }
         }
     }
