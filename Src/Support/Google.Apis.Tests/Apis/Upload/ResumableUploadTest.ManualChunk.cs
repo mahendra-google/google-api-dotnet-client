@@ -716,5 +716,52 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.IsType<InvalidOperationException>(progress.Exception);
             }
         }
+
+        [Fact]
+        public async Task TestUploadChunk_SessionAlreadyFinalized_IntermediateChunk_ReturnsFailedNotCompleted()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                using (var last = new MemoryStream(new byte[100]))
+                {
+                    // Another process finalized the object at 100 bytes.
+                    await ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null).UploadChunkAsync(last, isFinalChunk: true, rangeStart: 0);
+                }
+
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+                using var lateChunk = new MemoryStream(new byte[ResumableUpload.MinimumChunkSize]);
+                var progress = await uploader.UploadChunkAsync(lateChunk, isFinalChunk: false, rangeStart: 100);
+
+                Assert.Equal(UploadStatus.Failed, progress.Status);
+                Assert.IsType<InvalidOperationException>(progress.Exception);
+                Assert.Equal(0, lateChunk.Position);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_SessionAlreadyFinalized_FinalChunk_ReturnsFailedNotCompleted()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                using (var last = new MemoryStream(new byte[100]))
+                {
+                    await ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null).UploadChunkAsync(last, isFinalChunk: true, rangeStart: 0);
+                }
+
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+                using var lateFinal = new MemoryStream(new byte[50]);
+                var progress = await uploader.UploadChunkAsync(lateFinal, isFinalChunk: true, rangeStart: 100);
+
+                Assert.Equal(UploadStatus.Failed, progress.Status);
+                Assert.IsType<InvalidOperationException>(progress.Exception);
+                Assert.Equal(0, lateFinal.Position);
+            }
+        }
     }
 }

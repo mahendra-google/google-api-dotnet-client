@@ -1284,6 +1284,15 @@ namespace Google.Apis.Upload
                 }
                 else if (response.IsSuccessStatusCode)
                 {
+                    // A 2xx can also mean the session was already finalized (e.g. by another process) with a different
+                    // size, in which case this chunk was not stored; never report that as Completed.
+                    long? serverSize = await TryReadCompletedSizeAsync(response).ConfigureAwait(false);
+                    if (serverSize.HasValue && serverSize.Value != chunkStart + chunkLength)
+                    {
+                        throw new InvalidOperationException(
+                            $"The upload session was already finalized with {serverSize.Value} bytes; this chunk (ending at byte {chunkStart + chunkLength}) was not uploaded.");
+                    }
+
                     streamPositionHandled = true;
                     StreamLength = chunkStart + chunkLength;
                     MediaCompleted(response);
