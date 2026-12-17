@@ -1065,6 +1065,12 @@ namespace Google.Apis.Upload
         private Uri ManualUploadUri => UploadUri ?? ManualSessionUri;
 
         /// <summary>
+        /// The session URI for logging, without its query string. The full session URI (including the <c>upload_id</c>)
+        /// grants upload access to the session, so it must not be written to logs.
+        /// </summary>
+        private string RedactedSessionUri => ManualUploadUri?.GetLeftPart(UriPartial.Path) ?? "(no session)";
+
+        /// <summary>
         /// Reads the object size reported in a successful (2xx) completion response, if present. Returns <c>null</c> if the body is empty, is not JSON, or has no size.
         /// </summary>
         private static async Task<long?> TryReadCompletedSizeAsync(HttpResponseMessage response)
@@ -1108,7 +1114,6 @@ namespace Google.Apis.Upload
             public override bool CanRead => _inner.CanRead;
             public override bool CanSeek => _inner.CanSeek;
             public override bool CanWrite => _inner.CanWrite;
-            public override bool CanTimeout => _inner.CanTimeout;
             public override long Length => _inner.Length;
             public override long Position
             {
@@ -1140,7 +1145,7 @@ namespace Google.Apis.Upload
         /// </para>
         /// <para>
         /// If <paramref name="rangeStart"/> is specified, the chunk is uploaded starting at that byte offset. If <paramref name="rangeStart"/>
-        /// is <c>null</c>, the internal server received byte offset (<see cref="BytesServerReceived"/>) is used.
+        /// is <c>null</c>, the byte offset most recently reported by the server to this instance is used (0 for a new instance).
         /// </para>
         /// <para>
         /// The provided <paramref name="chunkStream"/> will not be closed or disposed by this operation.
@@ -1153,7 +1158,7 @@ namespace Google.Apis.Upload
         /// <param name="isFinalChunk"><c>true</c> if this is the final chunk completing the upload; <c>false</c> if more chunks follow.</param>
         /// <param name="totalKnownSize">The total known size of the object if known upfront, or <c>null</c> if unknown.</param>
         /// <param name="rangeStart">
-        /// The starting byte offset for this chunk, or <c>null</c> to use the internal server-received byte offset (<see cref="BytesServerReceived"/>).
+        /// The starting byte offset for this chunk, or <c>null</c> to use the byte offset most recently reported by the server to this instance.
         /// </param>
         /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
         public async Task<IUploadProgress> UploadChunkAsync(
@@ -1260,7 +1265,7 @@ namespace Google.Apis.Upload
                     LastRequestExecuting?.Invoke(request);
                 }
 
-                Logger.Debug("ResumableUpload[{0}] - Uploading chunk bytes={1}-{2}/{3}", ManualUploadUri, chunkStart, chunkEnd, totalLengthStr);
+                Logger.Debug("ResumableUpload[{0}] - Uploading chunk bytes={1}-{2}/{3}", RedactedSessionUri, chunkStart, chunkEnd, totalLengthStr);
 
                 HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
@@ -1313,13 +1318,13 @@ namespace Google.Apis.Upload
             }
             catch (OperationCanceledException ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", ManualUploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", RedactedSessionUri);
                 UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
                 throw;
             }
             catch (Exception ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while uploading chunk", ManualUploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while uploading chunk", RedactedSessionUri);
                 var progress = new ResumableUploadProgress(ex, BytesServerReceived);
                 UpdateProgress(progress);
                 return progress;
@@ -1341,7 +1346,7 @@ namespace Google.Apis.Upload
         /// <param name="isFinalChunk"><c>true</c> if this is the final chunk completing the upload; <c>false</c> if more chunks follow.</param>
         /// <param name="totalKnownSize">The total known size of the object if known upfront, or <c>null</c> if unknown.</param>
         /// <param name="rangeStart">
-        /// The starting byte offset for this chunk, or <c>null</c> to use the internal server-received byte offset (<see cref="BytesServerReceived"/>).
+        /// The starting byte offset for this chunk, or <c>null</c> to use the byte offset most recently reported by the server to this instance.
         /// </param>
         public IUploadProgress UploadChunk(Stream chunkStream, bool isFinalChunk, long? totalKnownSize = null, long? rangeStart = null)
         {
@@ -1382,7 +1387,7 @@ namespace Google.Apis.Upload
 
                 LastRequestExecuting?.Invoke(request);
 
-                HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                using HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
                 if (response.StatusCode == (HttpStatusCode)308)
                 {
@@ -1417,13 +1422,13 @@ namespace Google.Apis.Upload
             }
             catch (OperationCanceledException ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", ManualUploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", RedactedSessionUri);
                 UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
                 throw;
             }
             catch (Exception ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while finalizing media", ManualUploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while finalizing media", RedactedSessionUri);
                 var progress = new ResumableUploadProgress(ex, BytesServerReceived);
                 UpdateProgress(progress);
                 return progress;
@@ -1470,7 +1475,7 @@ namespace Google.Apis.Upload
                 using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
                 request.SetEmptyContent().Headers.TryAddWithoutValidation("Content-Range", "bytes */*");
 
-                HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                using HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
                 if (response.StatusCode == (HttpStatusCode)308)
                 {
@@ -1496,13 +1501,13 @@ namespace Google.Apis.Upload
             }
             catch (OperationCanceledException ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", ManualUploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", RedactedSessionUri);
                 UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
                 throw;
             }
             catch (Exception ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while querying upload status", ManualUploadUri);
+                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while querying upload status", RedactedSessionUri);
                 var progress = new ResumableUploadProgress(ex, BytesServerReceived);
                 UpdateProgress(progress);
                 return progress;
