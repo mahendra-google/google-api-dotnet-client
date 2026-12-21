@@ -782,5 +782,25 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
+
+        [Fact]
+        public async Task TestUploadChunk_IntermediateChunkReachingTotalKnownSize_ReturnsFailedWithoutSending()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+
+                using var stream = new MemoryStream(new byte[ResumableUpload.MinimumChunkSize]);
+                var progress = await uploader.UploadChunkAsync(stream, isFinalChunk: false,
+                    totalKnownSize: ResumableUpload.MinimumChunkSize, rangeStart: 0);
+
+                Assert.Equal(UploadStatus.Failed, progress.Status);
+                Assert.IsType<ArgumentException>(progress.Exception);
+                Assert.Empty(server.ReceivedContentRanges);
+            }
+        }
     }
 }

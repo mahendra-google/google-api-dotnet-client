@@ -1223,6 +1223,14 @@ namespace Google.Apis.Upload
                 }
 
                 long chunkStart = rangeStart ?? BytesServerReceived;
+                if (!isFinalChunk && totalKnownSize.HasValue && chunkStart + chunkLength >= totalKnownSize.Value)
+                {
+                    content?.Dispose();
+                    throw new ArgumentException(
+                        $"An intermediate chunk ending at byte {chunkStart + chunkLength} would reach or exceed {nameof(totalKnownSize)} " +
+                        $"({totalKnownSize.Value} bytes). Mark the last chunk with isFinalChunk: true.", nameof(totalKnownSize));
+                }
+
                 if (isFinalChunk && totalKnownSize.HasValue && totalKnownSize.Value != chunkStart + chunkLength)
                 {
                     throw new ArgumentException(
