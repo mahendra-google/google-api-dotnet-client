@@ -1267,7 +1267,7 @@ namespace Google.Apis.Upload
 
                 Logger.Debug("ResumableUpload[{0}] - Uploading chunk bytes={1}-{2}/{3}", RedactedSessionUri, chunkStart, chunkEnd, totalLengthStr);
 
-                HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                using HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
                 if (response.StatusCode == (HttpStatusCode)308)
                 {
