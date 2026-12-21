@@ -1193,6 +1193,12 @@ namespace Google.Apis.Upload
                 if (chunkStream.CanSeek)
                 {
                     chunkLength = chunkStream.Length - chunkStream.Position;
+                    if (chunkLength < 0)
+                    {
+                        throw new ArgumentException(
+                            $"The stream position ({chunkStream.Position}) is beyond the end of the stream ({chunkStream.Length}).",
+                            nameof(chunkStream));
+                    }
                     content = new StreamContent(new NonDisposingStreamWrapper(chunkStream));
                 }
                 else

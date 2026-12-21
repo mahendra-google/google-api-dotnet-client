@@ -763,5 +763,24 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Equal(0, lateFinal.Position);
             }
         }
+
+        [Fact]
+        public async Task TestUploadChunk_PositionBeyondEndOfStream_ReturnsFailedWithoutSending()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+
+                using var stream = new MemoryStream(new byte[10]) { Position = 20 };
+                var progress = await uploader.UploadChunkAsync(stream, isFinalChunk: true, rangeStart: 0);
+
+                Assert.Equal(UploadStatus.Failed, progress.Status);
+                Assert.IsType<ArgumentException>(progress.Exception);
+                Assert.Empty(server.ReceivedContentRanges);
+            }
+        }
     }
 }
