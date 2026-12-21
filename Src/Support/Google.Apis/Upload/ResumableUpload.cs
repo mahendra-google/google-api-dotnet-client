@@ -1273,6 +1273,7 @@ namespace Google.Apis.Upload
                 using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
                 request.Content = content;
                 request.Content.Headers.TryAddWithoutValidation("Content-Range", $"bytes {chunkStart}-{chunkEnd}/{totalLengthStr}");
+                cancellationToken.ThrowIfCancellationRequested();
 
                 if (isFinalChunk)
                 {
@@ -1398,6 +1399,7 @@ namespace Google.Apis.Upload
 
                 using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
                 request.SetEmptyContent().Headers.TryAddWithoutValidation("Content-Range", $"bytes */{totalSize}");
+                cancellationToken.ThrowIfCancellationRequested();
 
                 LastRequestExecuting?.Invoke(request);
 

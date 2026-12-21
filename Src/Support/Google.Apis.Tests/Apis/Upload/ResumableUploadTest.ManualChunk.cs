@@ -802,5 +802,30 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
+
+        [Fact]
+        public async Task TestManualChunkOperations_CanceledToken_DoNotInvokeLastRequestExecuting()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+                int lastRequestCalls = 0;
+                uploader.LastRequestExecuting += _ => lastRequestCalls++;
+
+                using var cts = new System.Threading.CancellationTokenSource();
+                cts.Cancel();
+                using var finalChunk = new MemoryStream(new byte[100]);
+
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    uploader.UploadChunkAsync(finalChunk, isFinalChunk: true, rangeStart: 0, cancellationToken: cts.Token));
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    uploader.FinalizeUploadAsync(100, cts.Token));
+
+                Assert.Equal(0, lastRequestCalls);
+            }
+        }
     }
 }
