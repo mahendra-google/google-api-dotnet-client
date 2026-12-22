@@ -1100,6 +1100,41 @@ namespace Google.Apis.Upload
         }
 
         /// <summary>
+        /// Validates the size of a manual chunk against the upload rules. Throws <see cref="ArgumentException"/> on any
+        /// violation; nothing has been sent at this point.
+        /// </summary>
+        private static void ValidateManualChunk(long chunkLength, long chunkStart, bool isFinalChunk, long? totalKnownSize)
+        {
+            if (!isFinalChunk && (chunkLength <= 0 || chunkLength % MinimumChunkSize != 0))
+            {
+                throw new ArgumentException(
+                    $"Intermediate chunk size ({chunkLength} bytes) must be a positive multiple of 256 KiB (262,144 bytes). " +
+                    "Only the final chunk can have an arbitrary byte size.", "chunkStream");
+            }
+            if (!isFinalChunk && totalKnownSize.HasValue && chunkStart + chunkLength >= totalKnownSize.Value)
+            {
+                throw new ArgumentException(
+                    $"An intermediate chunk ending at byte {chunkStart + chunkLength} would reach or exceed {nameof(totalKnownSize)} " +
+                    $"({totalKnownSize.Value} bytes). Mark the last chunk with isFinalChunk: true.", nameof(totalKnownSize));
+            }
+            if (isFinalChunk && totalKnownSize.HasValue && totalKnownSize.Value != chunkStart + chunkLength)
+            {
+                throw new ArgumentException(
+                    $"The specified {nameof(totalKnownSize)} ({totalKnownSize.Value} bytes) does not match the final total size ({chunkStart + chunkLength} bytes).",
+                    nameof(totalKnownSize));
+            }
+            if (chunkLength == 0 && isFinalChunk && !totalKnownSize.HasValue)
+            {
+                // An empty final chunk finalizes the object. Require the caller to state the total size so that a
+                // consumed or un-rewound stream can never silently truncate the object.
+                throw new ArgumentException(
+                    "The final chunk is empty. To finalize without further data, pass totalKnownSize or call FinalizeUploadAsync. " +
+                    "If you are retrying a failed chunk, make sure the stream is positioned at the start of the chunk.",
+                    "chunkStream");
+            }
+        }
+
+        /// <summary>
         /// A stream wrapper that delegates all operations to an underlying stream but does not dispose it.
         /// </summary>
         private class NonDisposingStreamWrapper : Stream
@@ -1153,6 +1188,8 @@ namespace Google.Apis.Upload
         /// call can be retried with the same stream. If the server persists only part of the chunk, the stream is positioned
         /// at the first byte that was not persisted. An empty final chunk requires <paramref name="totalKnownSize"/>.
         /// </para>
+        /// <exception cref="ArgumentException">The chunk violates the size rules, the stream is positioned past its end, or the sizes are inconsistent. Nothing is sent.</exception>
+        /// <exception cref="InvalidOperationException">No upload session has been initiated. Nothing is sent.</exception>
         /// </remarks>
         /// <param name="chunkStream">The stream containing data for this chunk. Must not be null.</param>
         /// <param name="isFinalChunk"><c>true</c> if this is the final chunk completing the upload; <c>false</c> if more chunks follow.</param>
@@ -1177,78 +1214,56 @@ namespace Google.Apis.Upload
             {
                 throw new ArgumentOutOfRangeException(nameof(rangeStart), "Range start must be non-negative.");
             }
+            if (ManualUploadUri == null)
+            {
+                throw new InvalidOperationException(
+                    "Upload session has not been initiated. Call InitiateSessionAsync first or create via CreateFromUploadUri.");
+            }
             bool finalizeWithoutData = false;
             long startPosition = chunkStream.CanSeek ? chunkStream.Position : -1;
             bool streamPositionHandled = false;
-            try
+            long chunkLength;
+            HttpContent nonSeekableContent = null;
+
+            if (chunkStream.CanSeek)
             {
-                if (ManualUploadUri == null)
-                {
-                    throw new InvalidOperationException(
-                        "Upload session has not been initiated. Call InitiateSessionAsync first or create via CreateFromUploadUri.");
-                }
-
-                long chunkLength;
-                HttpContent content;
-                if (chunkStream.CanSeek)
-                {
-                    chunkLength = chunkStream.Length - chunkStream.Position;
-                    if (chunkLength < 0)
-                    {
-                        throw new ArgumentException(
-                            $"The stream position ({chunkStream.Position}) is beyond the end of the stream ({chunkStream.Length}).",
-                            nameof(chunkStream));
-                    }
-                    content = new StreamContent(new NonDisposingStreamWrapper(chunkStream));
-                }
-                else
-                {
-                    var uploadBuffer = new UploadBuffer(this, ChunkSize + 1);
-                    bool reachedEof = await uploadBuffer.PopulateFromStreamAsync(chunkStream, cancellationToken).ConfigureAwait(false);
-                    if (!reachedEof)
-                    {
-                        throw new ArgumentException(
-                            $"Non-seekable chunk stream exceeds the configured ChunkSize ({ChunkSize} bytes). " +
-                            "Increase ChunkSize or pass a stream bounded to the chunk size.", nameof(chunkStream));
-                    }
-                    content = uploadBuffer.CreateContent(out int bufferedLength);
-                    chunkLength = bufferedLength;
-                }
-
-                if (!isFinalChunk && (chunkLength <= 0 || chunkLength % MinimumChunkSize != 0))
+                chunkLength = chunkStream.Length - chunkStream.Position;
+                if (chunkLength < 0)
                 {
                     throw new ArgumentException(
-                        $"Intermediate chunk size ({chunkLength} bytes) must be a positive multiple of 256 KiB (262,144 bytes). " +
-                        "Only the final chunk can have an arbitrary byte size.", nameof(chunkStream));
-                }
-
-                long chunkStart = rangeStart ?? BytesServerReceived;
-                if (!isFinalChunk && totalKnownSize.HasValue && chunkStart + chunkLength >= totalKnownSize.Value)
-                {
-                    content?.Dispose();
-                    throw new ArgumentException(
-                        $"An intermediate chunk ending at byte {chunkStart + chunkLength} would reach or exceed {nameof(totalKnownSize)} " +
-                        $"({totalKnownSize.Value} bytes). Mark the last chunk with isFinalChunk: true.", nameof(totalKnownSize));
-                }
-
-                if (isFinalChunk && totalKnownSize.HasValue && totalKnownSize.Value != chunkStart + chunkLength)
-                {
-                    throw new ArgumentException(
-                        $"The specified {nameof(totalKnownSize)} ({totalKnownSize.Value} bytes) does not match the final total size ({chunkStart + chunkLength} bytes).",
-                        nameof(totalKnownSize));
-                }
-
-                if (chunkLength == 0 && isFinalChunk && !totalKnownSize.HasValue)
-                {
-                    // An empty final chunk finalizes the object. Require the caller to state the total size so that a
-                    // consumed or un-rewound stream can never silently truncate the object.
-                    content?.Dispose();
-                    throw new ArgumentException(
-                        "The final chunk is empty. To finalize without further data, pass totalKnownSize or call FinalizeUploadAsync. " +
-                        "If you are retrying a failed chunk, make sure the stream is positioned at the start of the chunk.",
+                        $"The stream position ({chunkStream.Position}) is beyond the end of the stream ({chunkStream.Length}).",
                         nameof(chunkStream));
                 }
+            }
+            else
+            {
+                // A non-seekable stream must be buffered to learn its length. Nothing has been sent yet.
+                var uploadBuffer = new UploadBuffer(this, ChunkSize + 1);
+                bool reachedEof = await uploadBuffer.PopulateFromStreamAsync(chunkStream, cancellationToken).ConfigureAwait(false);
+                if (!reachedEof)
+                {
+                    throw new ArgumentException(
+                        $"Non-seekable chunk stream exceeds the configured ChunkSize ({ChunkSize} bytes). " +
+                        "Increase ChunkSize or pass a stream bounded to the chunk size.", nameof(chunkStream));
+                }
+                nonSeekableContent = uploadBuffer.CreateContent(out int bufferedLength);
+                chunkLength = bufferedLength;
+            }
 
+            long chunkStart = rangeStart ?? BytesServerReceived;
+            try
+            {
+                ValidateManualChunk(chunkLength, chunkStart, isFinalChunk, totalKnownSize);
+            }
+            catch
+            {
+                nonSeekableContent?.Dispose();
+                throw;
+            }
+
+            HttpContent content = nonSeekableContent ?? new StreamContent(new NonDisposingStreamWrapper(chunkStream));
+            try
+            {
                 if (chunkLength == 0 && isFinalChunk)
                 {
                     content?.Dispose();
@@ -1381,6 +1396,7 @@ namespace Google.Apis.Upload
         /// of bytes the server has. Upload the missing bytes and call this method again. If the session was already finalized
         /// with a different size, the returned progress has status <see cref="UploadStatus.Failed"/>.
         /// </para>
+        /// <exception cref="InvalidOperationException"> No upload session has been initiated. Nothing is sent.</exception>
         /// </remarks>
         /// <param name="totalSize">The total size of the uploaded object in bytes. Must be non-negative.</param>
         /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
@@ -1390,13 +1406,12 @@ namespace Google.Apis.Upload
             {
                 throw new ArgumentOutOfRangeException(nameof(totalSize), "Total size must be non-negative.");
             }
+            if (ManualUploadUri == null)
+            {
+                throw new InvalidOperationException("Upload session has not been initiated.");
+            }
             try
             {
-                if (ManualUploadUri == null)
-                {
-                    throw new InvalidOperationException("Upload session has not been initiated.");
-                }
-
                 using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
                 request.SetEmptyContent().Headers.TryAddWithoutValidation("Content-Range", $"bytes */{totalSize}");
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1476,18 +1491,18 @@ namespace Google.Apis.Upload
         /// <item><description><see cref="UploadStatus.Failed"/> if an error occurred, with <see cref="IUploadProgress.Exception"/> containing the cause of the failure.</description></item>
         /// </list>
         /// </para>
+        /// <exception cref="InvalidOperationException"> No upload session has been initiated. Nothing is sent.</exception>
         /// </remarks>
         /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
         /// <returns>A task representing the asynchronous operation, returning the <see cref="IUploadProgress"/> of the upload session.</returns>
         public async Task<IUploadProgress> QueryUploadStatusAsync(CancellationToken cancellationToken = default)
         {
+            if (ManualUploadUri == null)
+            {
+                throw new InvalidOperationException("Upload session has not been initiated.");
+            }
             try
             {
-                if (ManualUploadUri == null)
-                {
-                    throw new InvalidOperationException("Upload session has not been initiated.");
-                }
-
                 using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
                 request.SetEmptyContent().Headers.TryAddWithoutValidation("Content-Range", "bytes */*");
 

@@ -136,7 +136,7 @@ namespace Google.Apis.Tests.Apis.Upload
         }
 
         [Fact]
-        public async Task TestUploadChunk_UnalignedIntermediateChunk_ReturnsFailedProgress()
+        public async Task TestUploadChunk_UnalignedIntermediateChunk_Throws()
         {
             using (var server = new ManualChunkServer(_server))
             using (var service = new MockClientService(server.HttpPrefix))
@@ -149,11 +149,8 @@ namespace Google.Apis.Tests.Apis.Upload
                 using var chunkStream = new MemoryStream(unalignedData);
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, chunkStream);
 
-                var progress = await uploader.UploadChunkAsync(chunkStream, isFinalChunk: false);
-
-                Assert.Equal(UploadStatus.Failed, progress.Status);
-                Assert.IsType<ArgumentException>(progress.Exception);
-                Assert.Contains("256 KiB", progress.Exception.Message);
+                var ex = await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(chunkStream, isFinalChunk: false));
+                Assert.Contains("256 KiB", ex.Message);
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
@@ -324,7 +321,7 @@ namespace Google.Apis.Tests.Apis.Upload
         }
 
         [Fact]
-        public async Task TestUploadChunk_UninitiatedSession_ReturnsFailedProgress()
+        public async Task TestUploadChunk_UninitiatedSession_Throws()
         {
             using (var service = new MockClientService("http://localhost/"))
             {
@@ -332,17 +329,9 @@ namespace Google.Apis.Tests.Apis.Upload
                 byte[] chunkData = new byte[ResumableUpload.MinimumChunkSize];
                 using var stream = new MemoryStream(chunkData);
 
-                var progress = await uploader.UploadChunkAsync(stream, isFinalChunk: false);
-                Assert.Equal(UploadStatus.Failed, progress.Status);
-                Assert.IsType<InvalidOperationException>(progress.Exception);
-
-                var progressFinal = await uploader.FinalizeUploadAsync(100);
-                Assert.Equal(UploadStatus.Failed, progressFinal.Status);
-                Assert.IsType<InvalidOperationException>(progressFinal.Exception);
-
-                var progressStatus = await uploader.QueryUploadStatusAsync();
-                Assert.Equal(UploadStatus.Failed, progressStatus.Status);
-                Assert.IsType<InvalidOperationException>(progressStatus.Exception);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => uploader.UploadChunkAsync(stream, isFinalChunk: false));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => uploader.FinalizeUploadAsync(100));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => uploader.QueryUploadStatusAsync());
             }
         }
 
@@ -373,7 +362,7 @@ namespace Google.Apis.Tests.Apis.Upload
         }
 
         [Fact]
-        public async Task TestUploadChunk_ZeroByteIntermediateChunk_ReturnsFailedProgress()
+        public async Task TestUploadChunk_ZeroByteIntermediateChunk_Throws()
         {
             using (var server = new ManualChunkServer(_server))
             using (var service = new MockClientService(server.HttpPrefix))
@@ -384,10 +373,8 @@ namespace Google.Apis.Tests.Apis.Upload
                 using var emptyStream = new MemoryStream(Array.Empty<byte>());
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, emptyStream);
 
-                var progress = await uploader.UploadChunkAsync(emptyStream, isFinalChunk: false);
-
-                Assert.Equal(UploadStatus.Failed, progress.Status);
-                Assert.IsType<ArgumentException>(progress.Exception);
+                var ex = await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(emptyStream, isFinalChunk: false));
+                Assert.Contains("256 KiB", ex.Message);
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
@@ -444,7 +431,7 @@ namespace Google.Apis.Tests.Apis.Upload
         }
 
         [Fact]
-        public async Task TestUploadChunk_MismatchedTotalKnownSizeOnFinalChunk_ReturnsFailedProgress()
+        public async Task TestUploadChunk_MismatchedTotalKnownSizeOnFinalChunk_Throws()
         {
             using (var server = new ManualChunkServer(_server))
             using (var service = new MockClientService(server.HttpPrefix))
@@ -456,10 +443,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 using var chunkStream = new MemoryStream(finalData);
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, chunkStream);
 
-                var progress = await uploader.UploadChunkAsync(chunkStream, isFinalChunk: true, totalKnownSize: 200);
-
-                Assert.Equal(UploadStatus.Failed, progress.Status);
-                Assert.IsType<ArgumentException>(progress.Exception);
+                await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(chunkStream, isFinalChunk: false, totalKnownSize: 200));
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
@@ -557,10 +541,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 using var consumed = new MemoryStream(new byte[100]);
                 consumed.Position = consumed.Length; // e.g. written but not rewound
 
-                var progress = await uploader.UploadChunkAsync(consumed, isFinalChunk: true, rangeStart: 0);
-
-                Assert.Equal(UploadStatus.Failed, progress.Status);
-                Assert.IsType<ArgumentException>(progress.Exception);
+                await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(consumed, isFinalChunk: true, rangeStart: 0));
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
@@ -765,7 +746,7 @@ namespace Google.Apis.Tests.Apis.Upload
         }
 
         [Fact]
-        public async Task TestUploadChunk_PositionBeyondEndOfStream_ReturnsFailedWithoutSending()
+        public async Task TestUploadChunk_PositionBeyondEndOfStream_ThrowsWithoutSending()
         {
             using (var server = new ManualChunkServer(_server))
             using (var service = new MockClientService(server.HttpPrefix))
@@ -775,16 +756,13 @@ namespace Google.Apis.Tests.Apis.Upload
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
 
                 using var stream = new MemoryStream(new byte[10]) { Position = 20 };
-                var progress = await uploader.UploadChunkAsync(stream, isFinalChunk: true, rangeStart: 0);
-
-                Assert.Equal(UploadStatus.Failed, progress.Status);
-                Assert.IsType<ArgumentException>(progress.Exception);
+                await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(stream, isFinalChunk: false, rangeStart: 0));
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
 
         [Fact]
-        public async Task TestUploadChunk_IntermediateChunkReachingTotalKnownSize_ReturnsFailedWithoutSending()
+        public async Task TestUploadChunk_IntermediateChunkReachingTotalKnownSize_ThrowsWithoutSending()
         {
             using (var server = new ManualChunkServer(_server))
             using (var service = new MockClientService(server.HttpPrefix))
@@ -794,11 +772,8 @@ namespace Google.Apis.Tests.Apis.Upload
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
 
                 using var stream = new MemoryStream(new byte[ResumableUpload.MinimumChunkSize]);
-                var progress = await uploader.UploadChunkAsync(stream, isFinalChunk: false,
-                    totalKnownSize: ResumableUpload.MinimumChunkSize, rangeStart: 0);
-
-                Assert.Equal(UploadStatus.Failed, progress.Status);
-                Assert.IsType<ArgumentException>(progress.Exception);
+                await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(stream, isFinalChunk: false,
+                    totalKnownSize: ResumableUpload.MinimumChunkSize, rangeStart: 0));
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
@@ -825,6 +800,27 @@ namespace Google.Apis.Tests.Apis.Upload
                     uploader.FinalizeUploadAsync(100, cts.Token));
 
                 Assert.Equal(0, lastRequestCalls);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_InvalidArguments_DoNotRaiseProgressOrMoveStream()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+                var events = new List<IUploadProgress>();
+                uploader.ProgressChanged += events.Add;
+
+                using var unaligned = new MemoryStream(new byte[1000]);
+                await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(unaligned, isFinalChunk: false));
+
+                Assert.Empty(events);
+                Assert.Equal(0, unaligned.Position);
+                Assert.Empty(server.ReceivedContentRanges);
             }
         }
     }
