@@ -443,7 +443,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 using var chunkStream = new MemoryStream(finalData);
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, chunkStream);
 
-                await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(chunkStream, isFinalChunk: false, totalKnownSize: 200));
+                await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(chunkStream, isFinalChunk: true, totalKnownSize: 200));
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
@@ -756,7 +756,7 @@ namespace Google.Apis.Tests.Apis.Upload
                 var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
 
                 using var stream = new MemoryStream(new byte[10]) { Position = 20 };
-                await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(stream, isFinalChunk: false, rangeStart: 0));
+                await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(stream, isFinalChunk: true, rangeStart: 0));
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
