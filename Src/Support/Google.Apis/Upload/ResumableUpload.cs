@@ -1068,7 +1068,43 @@ namespace Google.Apis.Upload
         /// The session URI for logging, without its query string. The full session URI (including the <c>upload_id</c>)
         /// grants upload access to the session, so it must not be written to logs.
         /// </summary>
-        private string RedactedSessionUri => ManualUploadUri?.GetLeftPart(UriPartial.Path) ?? "(no session)";
+        private string RedactedSessionUri
+        {
+            get
+            {
+                // Must never throw: this is evaluated in log calls, including inside catch blocks.
+                Uri uri = ManualUploadUri;
+                if (uri is null)
+                {
+                    return "(no session)";
+                }
+                if (uri.IsAbsoluteUri)
+                {
+                    return uri.GetLeftPart(UriPartial.Path);
+                }
+                // GetLeftPart is not supported for relative URIs; strip the query and fragment by hand.
+                string text = uri.OriginalString;
+                int end = text.IndexOfAny(new[] { '?', '#' });
+                return end < 0 ? text : text.Substring(0, end);
+            }
+        }
+
+        /// <summary>
+        /// Returns the session URI for a manual chunk operation, or throws if there is no usable session. Nothing has
+        /// been sent when this throws.
+        /// </summary>
+        private Uri GetManualSessionUriOrThrow()
+        {
+            Uri uri = ManualUploadUri ?? throw new InvalidOperationException(
+                "Upload session has not been initiated. Call InitiateSessionAsync first or create via CreateFromUploadUri.");
+            if (!uri.IsAbsoluteUri)
+            {
+                // Don't include the URI itself: its query string contains the upload_id, which grants upload access.
+                throw new InvalidOperationException(
+                    $"The upload session URI must be an absolute URI (for example https://storage.googleapis.com/upload/...); got the relative URI '{RedactedSessionUri}'.");
+            }
+            return uri;
+        }
 
         /// <summary>
         /// Reads the object size reported in a successful (2xx) completion response, if present. Returns <c>null</c> if the body is empty, is not JSON, or has no size.
@@ -1214,11 +1250,7 @@ namespace Google.Apis.Upload
             {
                 throw new ArgumentOutOfRangeException(nameof(rangeStart), "Range start must be non-negative.");
             }
-            if (ManualUploadUri == null)
-            {
-                throw new InvalidOperationException(
-                    "Upload session has not been initiated. Call InitiateSessionAsync first or create via CreateFromUploadUri.");
-            }
+            GetManualSessionUriOrThrow();
             bool finalizeWithoutData = false;
             long startPosition = chunkStream.CanSeek ? chunkStream.Position : -1;
             bool streamPositionHandled = false;
@@ -1406,10 +1438,7 @@ namespace Google.Apis.Upload
             {
                 throw new ArgumentOutOfRangeException(nameof(totalSize), "Total size must be non-negative.");
             }
-            if (ManualUploadUri == null)
-            {
-                throw new InvalidOperationException("Upload session has not been initiated.");
-            }
+            GetManualSessionUriOrThrow();
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
@@ -1497,10 +1526,7 @@ namespace Google.Apis.Upload
         /// <returns>A task representing the asynchronous operation, returning the <see cref="IUploadProgress"/> of the upload session.</returns>
         public async Task<IUploadProgress> QueryUploadStatusAsync(CancellationToken cancellationToken = default)
         {
-            if (ManualUploadUri == null)
-            {
-                throw new InvalidOperationException("Upload session has not been initiated.");
-            }
+            GetManualSessionUriOrThrow();
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);

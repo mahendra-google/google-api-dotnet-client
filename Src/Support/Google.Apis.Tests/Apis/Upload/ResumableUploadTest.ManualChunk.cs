@@ -823,5 +823,24 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Empty(server.ReceivedContentRanges);
             }
         }
+
+        [Fact]
+        public async Task TestManualChunkOperations_RelativeSessionUri_ThrowsClearError()
+        {
+            var relativeUri = new Uri("upload/storage/v1/b/bucket/o?uploadType=resumable&upload_id=secret", UriKind.Relative);
+            var uploader = ResumableUpload.CreateFromUploadUri(relativeUri, Stream.Null);
+            using var chunk = new MemoryStream(new byte[ResumableUpload.MinimumChunkSize]);
+
+            var uploadEx = await Assert.ThrowsAsync<InvalidOperationException>(() => uploader.UploadChunkAsync(chunk, isFinalChunk: false, rangeStart: 0));
+            var finalizeEx = await Assert.ThrowsAsync<InvalidOperationException>(() => uploader.FinalizeUploadAsync(100));
+            var statusEx = await Assert.ThrowsAsync<InvalidOperationException>(() => uploader.QueryUploadStatusAsync());
+
+            foreach (var ex in new[] { uploadEx, finalizeEx, statusEx })
+            {
+                Assert.Contains("absolute", ex.Message);
+                Assert.DoesNotContain("secret", ex.Message);
+            }
+            Assert.Equal(0, chunk.Position);
+        }
     }
 }
