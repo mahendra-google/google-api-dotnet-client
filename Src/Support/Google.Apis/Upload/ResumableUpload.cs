@@ -119,6 +119,7 @@ namespace Google.Apis.Upload
                 : base(contentStream, options)
             {
                 _initiatedUploadUri = uploadUri;
+                ManualSessionUri = uploadUri;
             }
 
             public override Task<Uri> InitiateSessionAsync(CancellationToken cancellationToken = default(CancellationToken))
@@ -1046,6 +1047,538 @@ namespace Google.Apis.Upload
         }
 
         #endregion Upload Implementation
+
+        #region Manual Chunk Upload Implementation
+
+        /// <summary>
+        /// The session URI used by the manual chunk operations when no regular upload is in progress. It is set by
+        /// <see cref="CreateFromUploadUri"/> and by <see cref="ResumableUpload{TRequest}.InitiateSessionAsync"/>, and is
+        /// kept separate from <see cref="UploadUri"/> so that <see cref="UploadAsync(CancellationToken)"/> and
+        /// <see cref="ResumeAsync(CancellationToken)"/> behave exactly as before.
+        /// </summary>
+        internal Uri ManualSessionUri { get; set; }
+
+        /// <summary>
+        /// The session URI for the manual chunk operations: the URI of a regular upload in progress, if any,
+        /// otherwise <see cref="ManualSessionUri"/>.
+        /// </summary>
+        private Uri ManualUploadUri => UploadUri ?? ManualSessionUri;
+
+        /// <summary>
+        /// The session URI for logging, without its query string. The full session URI (including the <c>upload_id</c>)
+        /// grants upload access to the session, so it must not be written to logs.
+        /// </summary>
+        private string RedactedSessionUri
+        {
+            get
+            {
+                // Must never throw: this is evaluated in log calls, including inside catch blocks.
+                Uri uri = ManualUploadUri;
+                if (uri is null)
+                {
+                    return "(no session)";
+                }
+                if (uri.IsAbsoluteUri)
+                {
+                    return uri.GetLeftPart(UriPartial.Path);
+                }
+                // GetLeftPart is not supported for relative URIs; strip the query and fragment by hand.
+                string text = uri.OriginalString;
+                int end = text.IndexOfAny(new[] { '?', '#' });
+                return end < 0 ? text : text.Substring(0, end);
+            }
+        }
+
+        /// <summary>
+        /// Returns the session URI for a manual chunk operation, or throws if there is no usable session. Nothing has
+        /// been sent when this throws.
+        /// </summary>
+        private Uri GetManualSessionUriOrThrow()
+        {
+            Uri uri = ManualUploadUri ?? throw new InvalidOperationException(
+                "Upload session has not been initiated. Call InitiateSessionAsync first or create via CreateFromUploadUri.");
+            if (!uri.IsAbsoluteUri)
+            {
+                // Don't include the URI itself: its query string contains the upload_id, which grants upload access.
+                throw new InvalidOperationException(
+                    $"The upload session URI must be an absolute URI (for example https://storage.googleapis.com/upload/...); got the relative URI '{RedactedSessionUri}'.");
+            }
+            return uri;
+        }
+
+        /// <summary>
+        /// Reads the object size reported in a successful (2xx) completion response, if present. Returns <c>null</c> if the body is empty, is not JSON, or has no size.
+        /// </summary>
+        private static async Task<long?> TryReadCompletedSizeAsync(HttpResponseMessage response)
+        {
+            if (response.Content is null)
+            {
+                return null;
+            }
+            try
+            {
+                string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(body))
+                {
+                    return null;
+                }
+                var sizeToken = Newtonsoft.Json.Linq.JObject.Parse(body)["size"];
+                return sizeToken is not null &&
+                    long.TryParse(sizeToken.ToString(), System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out long size)
+                    ? size
+                    : (long?)null;
+            }
+            catch (Newtonsoft.Json.JsonException)
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Validates the size of a manual chunk against the upload rules. Throws <see cref="ArgumentException"/> on any
+        /// violation; nothing has been sent at this point.
+        /// </summary>
+        private static void ValidateManualChunk(long chunkLength, long chunkStart, bool isFinalChunk, long? totalKnownSize)
+        {
+            if (!isFinalChunk && (chunkLength <= 0 || chunkLength % MinimumChunkSize != 0))
+            {
+                throw new ArgumentException(
+                    $"Intermediate chunk size ({chunkLength} bytes) must be a positive multiple of 256 KiB (262,144 bytes). " +
+                    "Only the final chunk can have an arbitrary byte size.", "chunkStream");
+            }
+            if (!isFinalChunk && totalKnownSize.HasValue && chunkStart + chunkLength >= totalKnownSize.Value)
+            {
+                throw new ArgumentException(
+                    $"An intermediate chunk ending at byte {chunkStart + chunkLength} would reach or exceed {nameof(totalKnownSize)} " +
+                    $"({totalKnownSize.Value} bytes). Mark the last chunk with isFinalChunk: true.", nameof(totalKnownSize));
+            }
+            if (isFinalChunk && totalKnownSize.HasValue && totalKnownSize.Value != chunkStart + chunkLength)
+            {
+                throw new ArgumentException(
+                    $"The specified {nameof(totalKnownSize)} ({totalKnownSize.Value} bytes) does not match the final total size ({chunkStart + chunkLength} bytes).",
+                    nameof(totalKnownSize));
+            }
+            if (chunkLength == 0 && isFinalChunk && !totalKnownSize.HasValue)
+            {
+                // An empty final chunk finalizes the object. Require the caller to state the total size so that a
+                // consumed or un-rewound stream can never silently truncate the object.
+                throw new ArgumentException(
+                    "The final chunk is empty. To finalize without further data, pass totalKnownSize or call FinalizeUploadAsync. " +
+                    "If you are retrying a failed chunk, make sure the stream is positioned at the start of the chunk.",
+                    "chunkStream");
+            }
+        }
+
+        /// <summary>
+        /// A stream wrapper that delegates all operations to an underlying stream but does not dispose it.
+        /// </summary>
+        private class NonDisposingStreamWrapper : Stream
+        {
+            private readonly Stream _inner;
+
+            public NonDisposingStreamWrapper(Stream inner)
+            {
+                _inner = inner;
+            }
+
+            public override bool CanRead => _inner.CanRead;
+            public override bool CanSeek => _inner.CanSeek;
+            public override bool CanWrite => _inner.CanWrite;
+            public override long Length => _inner.Length;
+            public override long Position
+            {
+                get => _inner.Position;
+                set => _inner.Position = value;
+            }
+            public override void Flush() => _inner.Flush();
+            public override Task FlushAsync(CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
+            public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+                _inner.ReadAsync(buffer, offset, count, cancellationToken);
+            public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+            public override void SetLength(long value) => _inner.SetLength(value);
+            public override void Write(byte[] buffer, int offset, int count) => _inner.Write(buffer, offset, count);
+            public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+                _inner.WriteAsync(buffer, offset, count, cancellationToken);
+            public override void Close() { }
+            protected override void Dispose(bool disposing) { }
+        }
+
+        /// <summary>
+        /// Uploads a discrete chunk of data to an active resumable upload session without assuming the entire stream has finished.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Non-final chunks (<paramref name="isFinalChunk"/> is <c>false</c>) must have a byte length that is an exact multiple
+        /// of 256 KiB (<see cref="MinimumChunkSize"/>, 262,144 bytes). The final chunk (<paramref name="isFinalChunk"/> is <c>true</c>)
+        /// may be of any arbitrary byte size.
+        /// </para>
+        /// <para>
+        /// If <paramref name="rangeStart"/> is specified, the chunk is uploaded starting at that byte offset. If <paramref name="rangeStart"/>
+        /// is <c>null</c>, the byte offset most recently reported by the server to this instance is used (0 for a new instance).
+        /// </para>
+        /// <para>
+        /// The provided <paramref name="chunkStream"/> will not be closed or disposed by this operation.
+        /// If the upload fails, a seekable <paramref name="chunkStream"/> is repositioned to where the chunk starts, so the
+        /// call can be retried with the same stream. If the server persists only part of the chunk, the stream is positioned
+        /// at the first byte that was not persisted. An empty final chunk requires <paramref name="totalKnownSize"/>.
+        /// </para>
+        /// <exception cref="ArgumentException">The chunk violates the size rules, the stream is positioned past its end, or the sizes are inconsistent. Nothing is sent.</exception>
+        /// <exception cref="InvalidOperationException">No upload session has been initiated, or the session URI is not absolute. Nothing is sent.</exception>
+        /// </remarks>
+        /// <param name="chunkStream">The stream containing data for this chunk. Must not be null.</param>
+        /// <param name="isFinalChunk"><c>true</c> if this is the final chunk completing the upload; <c>false</c> if more chunks follow.</param>
+        /// <param name="totalKnownSize">The total known size of the object if known upfront, or <c>null</c> if unknown.</param>
+        /// <param name="rangeStart">
+        /// The starting byte offset for this chunk, or <c>null</c> to use the byte offset most recently reported by the server to this instance.
+        /// </param>
+        /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+        public async Task<IUploadProgress> UploadChunkAsync(
+            Stream chunkStream,
+            bool isFinalChunk,
+            long? totalKnownSize = null,
+            long? rangeStart = null,
+            CancellationToken cancellationToken = default)
+        {
+            chunkStream.ThrowIfNull(nameof(chunkStream));
+            if (totalKnownSize < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(totalKnownSize), "Total known size must be non-negative.");
+            }
+            if (rangeStart < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(rangeStart), "Range start must be non-negative.");
+            }
+            GetManualSessionUriOrThrow();
+            bool finalizeWithoutData = false;
+            long startPosition = chunkStream.CanSeek ? chunkStream.Position : -1;
+            bool streamPositionHandled = false;
+            long chunkLength;
+            HttpContent nonSeekableContent = null;
+
+            if (chunkStream.CanSeek)
+            {
+                chunkLength = chunkStream.Length - chunkStream.Position;
+                if (chunkLength < 0)
+                {
+                    throw new ArgumentException(
+                        $"The stream position ({chunkStream.Position}) is beyond the end of the stream ({chunkStream.Length}).",
+                        nameof(chunkStream));
+                }
+            }
+            else
+            {
+                // A non-seekable stream must be buffered to learn its length. Nothing has been sent yet.
+                var uploadBuffer = new UploadBuffer(this, ChunkSize + 1);
+                bool reachedEof = await uploadBuffer.PopulateFromStreamAsync(chunkStream, cancellationToken).ConfigureAwait(false);
+                if (!reachedEof)
+                {
+                    throw new ArgumentException(
+                        $"Non-seekable chunk stream exceeds the configured ChunkSize ({ChunkSize} bytes). " +
+                        "Increase ChunkSize or pass a stream bounded to the chunk size.", nameof(chunkStream));
+                }
+                nonSeekableContent = uploadBuffer.CreateContent(out int bufferedLength);
+                chunkLength = bufferedLength;
+            }
+
+            long chunkStart = rangeStart ?? BytesServerReceived;
+            try
+            {
+                ValidateManualChunk(chunkLength, chunkStart, isFinalChunk, totalKnownSize);
+            }
+            catch
+            {
+                nonSeekableContent?.Dispose();
+                throw;
+            }
+
+            HttpContent content = nonSeekableContent ?? new StreamContent(new NonDisposingStreamWrapper(chunkStream));
+            try
+            {
+                if (chunkLength == 0 && isFinalChunk)
+                {
+                    content?.Dispose();
+                    finalizeWithoutData = true;
+                    return await FinalizeUploadAsync(chunkStart, cancellationToken).ConfigureAwait(false);
+                }
+
+                long chunkEnd = chunkStart + chunkLength - 1;
+
+                string totalLengthStr;
+                if (isFinalChunk)
+                {
+                    long totalBytes = chunkStart + chunkLength;
+                    StreamLength = totalBytes;
+                    totalLengthStr = totalBytes.ToString();
+                }
+                else
+                {
+                    totalLengthStr = totalKnownSize?.ToString() ?? "*";
+                }
+
+                using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
+                request.Content = content;
+                request.Content.Headers.TryAddWithoutValidation("Content-Range", $"bytes {chunkStart}-{chunkEnd}/{totalLengthStr}");
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (isFinalChunk)
+                {
+                    LastRequestExecuting?.Invoke(request);
+                }
+
+                Logger.Debug("ResumableUpload[{0}] - Uploading chunk bytes={1}-{2}/{3}", RedactedSessionUri, chunkStart, chunkEnd, totalLengthStr);
+
+                using HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+                if (response.StatusCode == (HttpStatusCode)308)
+                {
+                    string range = response.Headers.TryGetValues("Range", out var values) ? values.FirstOrDefault() : null;
+                    BytesServerReceived = GetNextByte(range);
+                    BytesClientSent = BytesServerReceived;
+                    if (startPosition >= 0 && BytesServerReceived != chunkStart + chunkLength)
+                    {
+                        // The server persisted only part of the chunk: move to the first byte it did not persist, so
+                        // the caller can resend the rest with rangeStart = BytesSent.
+                        long persistedFromChunk = Math.Max(0, Math.Min(chunkLength, BytesServerReceived - chunkStart));
+                        chunkStream.Position = startPosition + persistedFromChunk;
+                    }
+                    streamPositionHandled = true;
+
+                    var progress = new ResumableUploadProgress(UploadStatus.Uploading, BytesServerReceived);
+                    UpdateProgress(progress);
+                    return progress;
+                }
+                else if (response.IsSuccessStatusCode)
+                {
+                    // A 2xx can also mean the session was already finalized (e.g. by another process) with a different
+                    // size, in which case this chunk was not stored; never report that as Completed.
+                    long? serverSize = await TryReadCompletedSizeAsync(response).ConfigureAwait(false);
+                    if (serverSize.HasValue && serverSize.Value != chunkStart + chunkLength)
+                    {
+                        throw new InvalidOperationException(
+                            $"The upload session was already finalized with {serverSize.Value} bytes; this chunk (ending at byte {chunkStart + chunkLength}) was not uploaded.");
+                    }
+
+                    streamPositionHandled = true;
+                    StreamLength = chunkStart + chunkLength;
+                    MediaCompleted(response);
+                    var progress = new ResumableUploadProgress(UploadStatus.Completed, BytesServerReceived);
+                    UpdateProgress(progress);
+                    return progress;
+                }
+                else
+                {
+                    throw await ExceptionForResponseAsync(response).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (finalizeWithoutData)
+            {
+                // The cancellation came from FinalizeUploadAsync (empty final chunk), which has already
+                // logged it and raised ProgressChanged. Rethrow without reporting it again.
+                throw;
+            }
+            catch (OperationCanceledException ex)
+            {
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", RedactedSessionUri);
+                UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while uploading chunk", RedactedSessionUri);
+                var progress = new ResumableUploadProgress(ex, BytesServerReceived);
+                UpdateProgress(progress);
+                return progress;
+            }
+            finally
+            {
+                // On any failure (exception, cancellation, error status), put the stream back where the chunk starts.
+                if (!streamPositionHandled && startPosition >= 0 && chunkStream.CanSeek)
+                {
+                    chunkStream.Position = startPosition;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Synchronous wrapper for <see cref="UploadChunkAsync(Stream, bool, long?, long?, CancellationToken)"/>.
+        /// </summary>
+        /// <param name="chunkStream">The stream containing data for this chunk. Must not be null.</param>
+        /// <param name="isFinalChunk"><c>true</c> if this is the final chunk completing the upload; <c>false</c> if more chunks follow.</param>
+        /// <param name="totalKnownSize">The total known size of the object if known upfront, or <c>null</c> if unknown.</param>
+        /// <param name="rangeStart">
+        /// The starting byte offset for this chunk, or <c>null</c> to use the byte offset most recently reported by the server to this instance.
+        /// </param>
+        public IUploadProgress UploadChunk(Stream chunkStream, bool isFinalChunk, long? totalKnownSize = null, long? rangeStart = null)
+        {
+            return UploadChunkAsync(chunkStream, isFinalChunk, totalKnownSize, rangeStart, CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        /// <summary>
+        /// Finalizes an active resumable upload session when all data bytes were already uploaded in prior intermediate chunks.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// This sends an empty body request with a <c>Content-Range: bytes */TOTAL</c> header to commit and finalize the upload.
+        /// </para>
+        /// <para>
+        /// If the server has received fewer than <paramref name="totalSize"/> bytes, the upload is not finalized: the returned
+        /// progress has status <see cref="UploadStatus.Uploading"/> and <see cref="IUploadProgress.BytesSent"/> set to the number
+        /// of bytes the server has. Upload the missing bytes and call this method again. If the session was already finalized
+        /// with a different size, the returned progress has status <see cref="UploadStatus.Failed"/>.
+        /// </para>
+        /// <exception cref="InvalidOperationException">No upload session has been initiated, or the session URI is not absolute. Nothing is sent.</exception>
+        /// </remarks>
+        /// <param name="totalSize">The total size of the uploaded object in bytes. Must be non-negative.</param>
+        /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+        public async Task<IUploadProgress> FinalizeUploadAsync(long totalSize, CancellationToken cancellationToken = default)
+        {
+            if (totalSize < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(totalSize), "Total size must be non-negative.");
+            }
+            GetManualSessionUriOrThrow();
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
+                request.SetEmptyContent().Headers.TryAddWithoutValidation("Content-Range", $"bytes */{totalSize}");
+                cancellationToken.ThrowIfCancellationRequested();
+
+                LastRequestExecuting?.Invoke(request);
+
+                using HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+                if (response.StatusCode == (HttpStatusCode)308)
+                {
+                    // The server has fewer than totalSize bytes, so the upload was not finalized. Report how many bytes
+                    // it has, so the caller can upload the missing bytes and finalize again.
+                    string range = response.Headers.TryGetValues("Range", out var values) ? values.FirstOrDefault() : null;
+                    BytesServerReceived = GetNextByte(range);
+                    var progress = new ResumableUploadProgress(UploadStatus.Uploading, BytesServerReceived);
+                    UpdateProgress(progress);
+                    return progress;
+                }
+                else if (response.IsSuccessStatusCode)
+                {
+                    // A 2xx can also mean the session was already finalized (e.g. by another process) with a different
+                    // size; never report that as a successful finalization at totalSize.
+                    long? serverSize = await TryReadCompletedSizeAsync(response).ConfigureAwait(false);
+                    if (serverSize.HasValue && serverSize.Value != totalSize)
+                    {
+                        throw new InvalidOperationException(
+                            $"The upload session was already finalized with {serverSize.Value} bytes, not {totalSize} bytes.");
+                    }
+                    StreamLength = totalSize;
+                    MediaCompleted(response);
+                    var progress = new ResumableUploadProgress(UploadStatus.Completed, totalSize);
+                    UpdateProgress(progress);
+                    return progress;
+                }
+                else
+                {
+                    throw await ExceptionForResponseAsync(response).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException ex)
+            {
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", RedactedSessionUri);
+                UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while finalizing media", RedactedSessionUri);
+                var progress = new ResumableUploadProgress(ex, BytesServerReceived);
+                UpdateProgress(progress);
+                return progress;
+            }
+        }
+
+        /// <summary>
+        /// Synchronous wrapper for <see cref="FinalizeUploadAsync(long, CancellationToken)"/>.
+        /// </summary>
+        /// <param name="totalSize">The total size of the uploaded object in bytes. Must be non-negative.</param>
+        public IUploadProgress FinalizeUpload(long totalSize)
+        {
+            return FinalizeUploadAsync(totalSize, CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        /// <summary>
+        /// Queries the upload session for the current upload status and committed byte offset on the server.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Sends an empty body request with a <c>Content-Range: bytes */*</c> header to determine how many bytes have been
+        /// successfully persisted or whether the upload has already been finalized.
+        /// </para>
+        /// <para>
+        /// The returned <see cref="IUploadProgress"/> indicates the state of the session:
+        /// <list type="bullet">
+        /// <item><description><see cref="UploadStatus.Uploading"/> if the session is still in progress (<c>308 Resume Incomplete</c>), with <see cref="IUploadProgress.BytesSent"/> set to the committed byte offset.</description></item>
+        /// <item><description><see cref="UploadStatus.Completed"/> if the upload was already finalized on the server, with <see cref="IUploadProgress.BytesSent"/> set to the object size reported by the server (or the last offset known to this instance if the server does not report a size).</description></item>
+        /// <item><description><see cref="UploadStatus.Failed"/> if an error occurred, with <see cref="IUploadProgress.Exception"/> containing the cause of the failure.</description></item>
+        /// </list>
+        /// </para>
+        /// <exception cref="InvalidOperationException">No upload session has been initiated, or the session URI is not absolute. Nothing is sent.</exception>
+        /// </remarks>
+        /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+        /// <returns>A task representing the asynchronous operation, returning the <see cref="IUploadProgress"/> of the upload session.</returns>
+        public async Task<IUploadProgress> QueryUploadStatusAsync(CancellationToken cancellationToken = default)
+        {
+            GetManualSessionUriOrThrow();
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Put, ManualUploadUri);
+                request.SetEmptyContent().Headers.TryAddWithoutValidation("Content-Range", "bytes */*");
+
+                using HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+                if (response.StatusCode == (HttpStatusCode)308)
+                {
+                    string range = response.Headers.TryGetValues("Range", out var values) ? values.FirstOrDefault() : null;
+                    BytesServerReceived = GetNextByte(range);
+                    var progress = new ResumableUploadProgress(UploadStatus.Uploading, BytesServerReceived);
+                    UpdateProgress(progress);
+                    return progress;
+                }
+                else if (response.IsSuccessStatusCode)
+                {
+                    long? serverSize = await TryReadCompletedSizeAsync(response).ConfigureAwait(false);
+                    StreamLength = serverSize ?? BytesServerReceived;
+                    MediaCompleted(response);
+                    var progress = new ResumableUploadProgress(UploadStatus.Completed, BytesServerReceived);
+                    UpdateProgress(progress);
+                    return progress;
+                }
+                else
+                {
+                    throw await ExceptionForResponseAsync(response).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException ex)
+            {
+                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", RedactedSessionUri);
+                UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while querying upload status", RedactedSessionUri);
+                var progress = new ResumableUploadProgress(ex, BytesServerReceived);
+                UpdateProgress(progress);
+                return progress;
+            }
+        }
+
+        /// <summary>
+        /// Synchronous wrapper for <see cref="QueryUploadStatusAsync(CancellationToken)"/>.
+        /// </summary>
+        /// <returns>The <see cref="IUploadProgress"/> of the upload session.</returns>
+        public IUploadProgress QueryUploadStatus() =>
+            QueryUploadStatusAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+        #endregion
     }
 
     /// <summary>
@@ -1151,7 +1684,8 @@ namespace Google.Apis.Upload
             {
                 throw await ExceptionForResponseAsync(response).ConfigureAwait(false);
             }
-            return response.Headers.Location;
+            ManualSessionUri = response.Headers.Location;
+            return ManualSessionUri;
         }
 
         /// <summary>Creates a request to initialize a request.</summary>
