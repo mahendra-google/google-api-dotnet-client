@@ -1224,8 +1224,6 @@ namespace Google.Apis.Upload
         /// call can be retried with the same stream. If the server persists only part of the chunk, the stream is positioned
         /// at the first byte that was not persisted. An empty final chunk requires <paramref name="totalKnownSize"/>.
         /// </para>
-        /// <exception cref="ArgumentException">The chunk violates the size rules, the stream is positioned past its end, or the sizes are inconsistent. Nothing is sent.</exception>
-        /// <exception cref="InvalidOperationException">No upload session has been initiated, or the session URI is not absolute. Nothing is sent.</exception>
         /// </remarks>
         /// <param name="chunkStream">The stream containing data for this chunk. Must not be null.</param>
         /// <param name="isFinalChunk"><c>true</c> if this is the final chunk completing the upload; <c>false</c> if more chunks follow.</param>
@@ -1234,6 +1232,8 @@ namespace Google.Apis.Upload
         /// The starting byte offset for this chunk, or <c>null</c> to use the byte offset most recently reported by the server to this instance.
         /// </param>
         /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+        /// <exception cref="ArgumentException">The chunk violates the size rules, the stream is positioned past its end, or the sizes are inconsistent. Nothing is sent.</exception>
+        /// <exception cref="InvalidOperationException">No upload session has been initiated, or the session URI is not absolute. Nothing is sent.</exception>
         public async Task<IUploadProgress> UploadChunkAsync(
             Stream chunkStream,
             bool isFinalChunk,
@@ -1428,10 +1428,10 @@ namespace Google.Apis.Upload
         /// of bytes the server has. Upload the missing bytes and call this method again. If the session was already finalized
         /// with a different size, the returned progress has status <see cref="UploadStatus.Failed"/>.
         /// </para>
-        /// <exception cref="InvalidOperationException">No upload session has been initiated, or the session URI is not absolute. Nothing is sent.</exception>
         /// </remarks>
         /// <param name="totalSize">The total size of the uploaded object in bytes. Must be non-negative.</param>
         /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
+        /// <exception cref="InvalidOperationException">No upload session has been initiated, or the session URI is not absolute. Nothing is sent.</exception>
         public async Task<IUploadProgress> FinalizeUploadAsync(long totalSize, CancellationToken cancellationToken = default)
         {
             if (totalSize < 0)
@@ -1520,10 +1520,10 @@ namespace Google.Apis.Upload
         /// <item><description><see cref="UploadStatus.Failed"/> if an error occurred, with <see cref="IUploadProgress.Exception"/> containing the cause of the failure.</description></item>
         /// </list>
         /// </para>
-        /// <exception cref="InvalidOperationException">No upload session has been initiated, or the session URI is not absolute. Nothing is sent.</exception>
         /// </remarks>
         /// <param name="cancellationToken">The token to monitor for cancellation requests.</param>
         /// <returns>A task representing the asynchronous operation, returning the <see cref="IUploadProgress"/> of the upload session.</returns>
+        /// <exception cref="InvalidOperationException">No upload session has been initiated, or the session URI is not absolute. Nothing is sent.</exception>
         public async Task<IUploadProgress> QueryUploadStatusAsync(CancellationToken cancellationToken = default)
         {
             GetManualSessionUriOrThrow();
