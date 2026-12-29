@@ -106,6 +106,13 @@ namespace Google.Apis.Tests.Apis.Upload
             }
         }
 
+        /// <summary>Response type matching the ManualChunkServer completion body.</summary>
+        private class ManualChunkObject
+        {
+            public string Id { get; set; }
+            public string Size { get; set; }
+        }
+
         [Fact]
         public async Task TestUploadChunk_IntermediateChunk256KiB_Success()
         {
@@ -841,6 +848,34 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.DoesNotContain("secret", ex.Message);
             }
             Assert.Equal(0, chunk.Position);
+        }
+
+        [Fact]
+        public async Task TestQueryUploadStatus_AfterCompletion_DoesNotRefireResponseReceived()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var uploader = new TestResumableUploadWithResponse<object, ManualChunkObject>(
+                    service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                int responseReceivedCount = 0;
+                uploader.ResponseReceived += _ => responseReceivedCount++;
+                await uploader.InitiateSessionAsync();
+
+                using (var last = new MemoryStream(new byte[100]))
+                {
+                    Assert.Equal(UploadStatus.Completed, (await uploader.UploadChunkAsync(last, isFinalChunk: true, rangeStart: 0)).Status);
+                }
+                Assert.Equal(1, responseReceivedCount);
+
+                var status1 = await uploader.QueryUploadStatusAsync();
+                var status2 = await uploader.QueryUploadStatusAsync();
+
+                Assert.Equal(UploadStatus.Completed, status1.Status);
+                Assert.Equal(100, status2.BytesSent);
+                Assert.Equal(1, responseReceivedCount);
+                Assert.Equal("100", uploader.ResponseBody.Size);
+            }
         }
     }
 }

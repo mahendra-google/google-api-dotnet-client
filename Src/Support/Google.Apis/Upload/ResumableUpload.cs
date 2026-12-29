@@ -1544,7 +1544,16 @@ namespace Google.Apis.Upload
                 {
                     long? serverSize = await TryReadCompletedSizeAsync(response).ConfigureAwait(false);
                     StreamLength = serverSize ?? BytesServerReceived;
-                    MediaCompleted(response);
+                    if (Progress?.Status == UploadStatus.Completed)
+                    {
+                        // Completion was already processed (and ResponseReceived raised) by this instance; a status query
+                        // only refreshes the size, it doesn't process the response again.
+                        BytesServerReceived = StreamLength;
+                    }
+                    else
+                    {
+                        MediaCompleted(response);
+                    }
                     var progress = new ResumableUploadProgress(UploadStatus.Completed, BytesServerReceived);
                     UpdateProgress(progress);
                     return progress;
