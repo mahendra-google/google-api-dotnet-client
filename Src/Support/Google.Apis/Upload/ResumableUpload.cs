@@ -1308,9 +1308,7 @@ namespace Google.Apis.Upload
                 string totalLengthStr;
                 if (isFinalChunk)
                 {
-                    long totalBytes = chunkStart + chunkLength;
-                    StreamLength = totalBytes;
-                    totalLengthStr = totalBytes.ToString();
+                    totalLengthStr = (chunkStart + chunkLength).ToString();
                 }
                 else
                 {
