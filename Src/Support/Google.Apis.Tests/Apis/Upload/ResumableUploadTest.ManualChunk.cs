@@ -91,7 +91,7 @@ namespace Google.Apis.Tests.Apis.Upload
                             response.StatusCode = 308;
                             if (ReceivedBytes.Count > 0)
                             {
-                                response.AddHeader("Range", $"bytes 0-{ReceivedBytes.Count - 1}");
+                                response.AddHeader("Range", $"bytes=0-{ReceivedBytes.Count - 1}");
                             }
                             return null;
                         }
@@ -102,7 +102,7 @@ namespace Google.Apis.Tests.Apis.Upload
                             response.StatusCode = 308;
                             if (ReceivedBytes.Count > 0)
                             {
-                                response.AddHeader("Range", $"bytes 0-{ReceivedBytes.Count - 1}");
+                                response.AddHeader("Range", $"bytes=0-{ReceivedBytes.Count - 1}");
                             }
                             return null;
                         }
@@ -1046,6 +1046,45 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Equal(HttpStatusCode.ServiceUnavailable, ex.HttpStatusCode);
                 Assert.Single(server.ReceivedContentRanges);
                 Assert.Empty(server.ReceivedBytes);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_NonSeekableStreamLongerThanChunkSize_ThrowsWithoutSending()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+                uploader.ChunkSize = ResumableUpload.MinimumChunkSize;
+                var nonSeekableStream = new UnknownSizeMemoryStream(new byte[ResumableUpload.MinimumChunkSize + 1]);
+
+                var ex = await Assert.ThrowsAsync<ArgumentException>(() => uploader.UploadChunkAsync(nonSeekableStream, isFinalChunk: true, rangeStart: 0));
+
+                Assert.Contains("ChunkSize", ex.Message);
+                Assert.Empty(server.ReceivedContentRanges);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_RangeStartOverflow_ThrowsWithoutSending()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+                using var chunk = new MemoryStream(new byte[ResumableUpload.MinimumChunkSize]);
+
+                var ex = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+                    uploader.UploadChunkAsync(chunk, isFinalChunk: false, rangeStart: long.MaxValue - 10));
+
+                Assert.Equal("rangeStart", ex.ParamName);
+                Assert.Empty(server.ReceivedContentRanges);
+                Assert.Equal(0, chunk.Position);
             }
         }
     }

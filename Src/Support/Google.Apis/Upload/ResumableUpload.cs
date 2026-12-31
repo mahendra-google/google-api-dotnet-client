@@ -719,7 +719,7 @@ namespace Google.Apis.Upload
         /// <summary>A callback when the media was uploaded successfully.</summary>
         private void MediaCompleted(HttpResponseMessage response)
         {
-            Logger.Debug("MediaUpload[{0}] - media was uploaded successfully", UploadUri);
+            Logger.Debug("MediaUpload[{0}] - media was uploaded successfully", UploadUri?.ToString() ?? RedactedSessionUri);
             ProcessResponse(response);
             BytesServerReceived = StreamLength;
         }
@@ -1144,12 +1144,51 @@ namespace Google.Apis.Upload
             }
         }
 
+        /// <summary>Returns the number of bytes the server has persisted, from the Range header of a 308 response.</summary>
+        private long ReadPersistedBytes(HttpResponseMessage response)
+        {
+            string range = response.Headers.TryGetValues("Range", out var values) ? values.FirstOrDefault() : null;
+            return GetNextByte(range);
+        }
+
+        /// <summary>Raises <see cref="ProgressChanged"/> for a manual operation result and returns that result.</summary>
+        private IUploadProgress ReportManualProgress(UploadStatus status, long bytesSent)
+        {
+            var progress = new ResumableUploadProgress(status, bytesSent);
+            UpdateProgress(progress);
+            return progress;
+        }
+
+        /// <summary>Logs and reports a cancelled manual operation. The caller rethrows.</summary>
+        private void ReportManualCancellation(OperationCanceledException ex)
+        {
+            Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", RedactedSessionUri);
+            UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
+        }
+
+        /// <summary>Logs and reports a failed manual operation, and returns the failed progress.</summary>
+        /// <param name="ex">The failure.</param>
+        /// <param name="operation">What was being done, for the log message (for example "uploading chunk").</param>
+        private IUploadProgress ReportManualFailure(Exception ex, string operation)
+        {
+            Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while {1}", RedactedSessionUri, operation);
+            var progress = new ResumableUploadProgress(ex, BytesServerReceived);
+            UpdateProgress(progress);
+            return progress;
+        }
+
         /// <summary>
         /// Validates the size of a manual chunk against the upload rules. Throws <see cref="ArgumentException"/> on any
         /// violation; nothing has been sent at this point.
         /// </summary>
         private static void ValidateManualChunk(long chunkLength, long chunkStart, bool isFinalChunk, long? totalKnownSize)
         {
+            if (chunkStart > long.MaxValue - chunkLength)
+            {
+                // chunkStart + chunkLength would overflow and produce a negative Content-Range.
+                throw new ArgumentOutOfRangeException("rangeStart",
+                    $"The chunk starting at byte {chunkStart} with {chunkLength} bytes would end beyond the maximum supported offset.");
+            }
             if (!isFinalChunk && (chunkLength <= 0 || chunkLength % MinimumChunkSize != 0))
             {
                 throw new ArgumentException(
@@ -1233,6 +1272,18 @@ namespace Google.Apis.Upload
         /// call can be retried with the same stream. If the server persists only part of the chunk, the stream is positioned
         /// at the first byte that was not persisted. An empty final chunk requires <paramref name="totalKnownSize"/>.
         /// </para>
+        /// <para>
+        /// The chunk is everything from the stream's current position to its end. To upload part of a larger stream (for
+        /// example one section of a file), pass a stream that is limited to that section.
+        /// </para>
+        /// <para>
+        /// A non-seekable <paramref name="chunkStream"/> is read into memory before anything is sent, and must not be longer
+        /// than <see cref="ChunkSize"/>. Its data is consumed even if the call fails, including when the chunk is rejected
+        /// as invalid or the server persists only part of it, so the caller must keep its own copy of the data to retry.
+        /// </para>
+        /// <para>
+        /// <see cref="UploadStreamInterceptor"/> is not invoked for manual chunk uploads.
+        /// </para>
         /// </remarks>
         /// <param name="chunkStream">The stream containing data for this chunk. Must not be null.</param>
         /// <param name="isFinalChunk"><c>true</c> if this is the final chunk completing the upload; <c>false</c> if more chunks follow.</param>
@@ -1307,7 +1358,7 @@ namespace Google.Apis.Upload
             {
                 if (chunkLength == 0 && isFinalChunk)
                 {
-                    content?.Dispose();
+                    content.Dispose();
                     finalizeWithoutData = true;
                     return await FinalizeUploadAsync(chunkStart, cancellationToken).ConfigureAwait(false);
                 }
@@ -1334,14 +1385,13 @@ namespace Google.Apis.Upload
                     LastRequestExecuting?.Invoke(request);
                 }
 
-                Logger.Debug("ResumableUpload[{0}] - Uploading chunk bytes={1}-{2}/{3}", RedactedSessionUri, chunkStart, chunkEnd, totalLengthStr);
+                Logger.Debug("MediaUpload[{0}] - Uploading chunk bytes={1}-{2}/{3}", RedactedSessionUri, chunkStart, chunkEnd, totalLengthStr);
 
                 using HttpResponseMessage response = await HttpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
 
                 if (response.StatusCode == (HttpStatusCode)308)
                 {
-                    string range = response.Headers.TryGetValues("Range", out var values) ? values.FirstOrDefault() : null;
-                    BytesServerReceived = GetNextByte(range);
+                    BytesServerReceived = ReadPersistedBytes(response);
                     BytesClientSent = BytesServerReceived;
                     if (startPosition >= 0 && BytesServerReceived != chunkStart + chunkLength)
                     {
@@ -1351,10 +1401,7 @@ namespace Google.Apis.Upload
                         chunkStream.Position = startPosition + persistedFromChunk;
                     }
                     streamPositionHandled = true;
-
-                    var progress = new ResumableUploadProgress(UploadStatus.Uploading, BytesServerReceived);
-                    UpdateProgress(progress);
-                    return progress;
+                    return ReportManualProgress(UploadStatus.Uploading, BytesServerReceived);
                 }
                 else if (response.IsSuccessStatusCode)
                 {
@@ -1370,9 +1417,7 @@ namespace Google.Apis.Upload
                     streamPositionHandled = true;
                     StreamLength = chunkStart + chunkLength;
                     MediaCompleted(response);
-                    var progress = new ResumableUploadProgress(UploadStatus.Completed, BytesServerReceived);
-                    UpdateProgress(progress);
-                    return progress;
+                    return ReportManualProgress(UploadStatus.Completed, BytesServerReceived);
                 }
                 else
                 {
@@ -1387,16 +1432,12 @@ namespace Google.Apis.Upload
             }
             catch (OperationCanceledException ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", RedactedSessionUri);
-                UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
+                ReportManualCancellation(ex);
                 throw;
             }
             catch (Exception ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while uploading chunk", RedactedSessionUri);
-                var progress = new ResumableUploadProgress(ex, BytesServerReceived);
-                UpdateProgress(progress);
-                return progress;
+                return ReportManualFailure(ex, "uploading chunk");
             }
             finally
             {
@@ -1460,11 +1501,8 @@ namespace Google.Apis.Upload
                 {
                     // The server has fewer than totalSize bytes, so the upload was not finalized. Report how many bytes
                     // it has, so the caller can upload the missing bytes and finalize again.
-                    string range = response.Headers.TryGetValues("Range", out var values) ? values.FirstOrDefault() : null;
-                    BytesServerReceived = GetNextByte(range);
-                    var progress = new ResumableUploadProgress(UploadStatus.Uploading, BytesServerReceived);
-                    UpdateProgress(progress);
-                    return progress;
+                    BytesServerReceived = ReadPersistedBytes(response);
+                    return ReportManualProgress(UploadStatus.Uploading, BytesServerReceived);
                 }
                 else if (response.IsSuccessStatusCode)
                 {
@@ -1478,9 +1516,7 @@ namespace Google.Apis.Upload
                     }
                     StreamLength = totalSize;
                     MediaCompleted(response);
-                    var progress = new ResumableUploadProgress(UploadStatus.Completed, totalSize);
-                    UpdateProgress(progress);
-                    return progress;
+                    return ReportManualProgress(UploadStatus.Completed, totalSize);
                 }
                 else
                 {
@@ -1489,16 +1525,12 @@ namespace Google.Apis.Upload
             }
             catch (OperationCanceledException ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", RedactedSessionUri);
-                UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
+                ReportManualCancellation(ex);
                 throw;
             }
             catch (Exception ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while finalizing media", RedactedSessionUri);
-                var progress = new ResumableUploadProgress(ex, BytesServerReceived);
-                UpdateProgress(progress);
-                return progress;
+                return ReportManualFailure(ex, "finalizing media");
             }
         }
 
@@ -1543,11 +1575,8 @@ namespace Google.Apis.Upload
 
                 if (response.StatusCode == (HttpStatusCode)308)
                 {
-                    string range = response.Headers.TryGetValues("Range", out var values) ? values.FirstOrDefault() : null;
-                    BytesServerReceived = GetNextByte(range);
-                    var progress = new ResumableUploadProgress(UploadStatus.Uploading, BytesServerReceived);
-                    UpdateProgress(progress);
-                    return progress;
+                    BytesServerReceived = ReadPersistedBytes(response);
+                    return ReportManualProgress(UploadStatus.Uploading, BytesServerReceived);
                 }
                 else if (response.IsSuccessStatusCode)
                 {
@@ -1563,9 +1592,7 @@ namespace Google.Apis.Upload
                     {
                         MediaCompleted(response);
                     }
-                    var progress = new ResumableUploadProgress(UploadStatus.Completed, BytesServerReceived);
-                    UpdateProgress(progress);
-                    return progress;
+                    return ReportManualProgress(UploadStatus.Completed, BytesServerReceived);
                 }
                 else
                 {
@@ -1574,16 +1601,12 @@ namespace Google.Apis.Upload
             }
             catch (OperationCanceledException ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Task was canceled", RedactedSessionUri);
-                UpdateProgress(new ResumableUploadProgress(ex, BytesServerReceived));
+                ReportManualCancellation(ex);
                 throw;
             }
             catch (Exception ex)
             {
-                Logger.Error(ex, "MediaUpload[{0}] - Exception occurred while querying upload status", RedactedSessionUri);
-                var progress = new ResumableUploadProgress(ex, BytesServerReceived);
-                UpdateProgress(progress);
-                return progress;
+                return ReportManualFailure(ex, "querying upload status");
             }
         }
 
