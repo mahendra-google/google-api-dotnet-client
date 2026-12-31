@@ -877,5 +877,28 @@ namespace Google.Apis.Tests.Apis.Upload
                 Assert.Equal("100", uploader.ResponseBody.Size);
             }
         }
+
+        [Fact]
+        public async Task TestManualChunkOperations_AfterUploadAsyncOnSameInstance_Throw()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                byte[] content = Encoding.UTF8.GetBytes("whole content");
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, new MemoryStream(content));
+                Assert.Equal(UploadStatus.Completed, (await uploader.UploadAsync()).Status);
+                int requestsAfterUpload = server.ReceivedContentRanges.Count;
+
+                using var chunk = new MemoryStream(new byte[ResumableUpload.MinimumChunkSize]);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => uploader.UploadChunkAsync(chunk, isFinalChunk: false, rangeStart: 0));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => uploader.FinalizeUploadAsync(content.Length));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => uploader.QueryUploadStatusAsync());
+
+                Assert.Equal(requestsAfterUpload, server.ReceivedContentRanges.Count);
+                Assert.Equal(UploadStatus.Completed, uploader.GetProgress().Status);
+            }
+        }
     }
 }

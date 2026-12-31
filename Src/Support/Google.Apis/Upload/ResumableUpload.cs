@@ -1059,10 +1059,11 @@ namespace Google.Apis.Upload
         internal Uri ManualSessionUri { get; set; }
 
         /// <summary>
-        /// The session URI for the manual chunk operations: the URI of a regular upload in progress, if any,
-        /// otherwise <see cref="ManualSessionUri"/>.
+        /// The session URI for the manual chunk operations. Manual operations never use <see cref="UploadUri"/>: an
+        /// instance used by <see cref="UploadAsync(CancellationToken)"/> or <see cref="ResumeAsync(CancellationToken)"/>
+        /// cannot also be used for manual operations (see <see cref="GetManualSessionUriOrThrow"/>).
         /// </summary>
-        private Uri ManualUploadUri => UploadUri ?? ManualSessionUri;
+        private Uri ManualUploadUri => ManualSessionUri;
 
         /// <summary>
         /// The session URI for logging, without its query string. The full session URI (including the <c>upload_id</c>)
@@ -1095,6 +1096,14 @@ namespace Google.Apis.Upload
         /// </summary>
         private Uri GetManualSessionUriOrThrow()
         {
+            if (UploadUri != null)
+            {
+                // UploadAsync/ResumeAsync keep their own offset, stream length and progress on this instance; manual
+                // operations would overwrite that state (and vice versa).
+                throw new InvalidOperationException(
+                    "This instance has been used with UploadAsync or ResumeAsync. Use a separate instance (for example from " +
+                    "CreateFromUploadUri) for UploadChunkAsync, FinalizeUploadAsync and QueryUploadStatusAsync.");
+            }
             Uri uri = ManualUploadUri ?? throw new InvalidOperationException(
                 "Upload session has not been initiated. Call InitiateSessionAsync first or create via CreateFromUploadUri.");
             if (!uri.IsAbsoluteUri)
