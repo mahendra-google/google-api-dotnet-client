@@ -37,6 +37,11 @@ namespace Google.Apis.Tests.Apis.Upload
             public bool IsCompleted { get; private set; }
             /// <summary>If set, finalize requests ("bytes */N") are answered with 308 and the persisted range instead of completing.</summary>
             public bool FinalizeIncomplete { get; set; }
+            /// <summary>
+            /// The number of upcoming upload requests to answer with 503 (after reading and discarding the body), to
+            /// simulate a transient server error that the client's back-off handler retries.
+            /// </summary>
+            public int TransientErrorsRemaining { get; set; }
             private byte[] CompletedBody() =>
                 Encoding.UTF8.GetBytes($"{{\"id\":\"test-object\",\"size\":\"{ReceivedBytes.Count}\"}}");
             public ManualChunkServer(TestServer server) : base(server) { }
@@ -61,6 +66,13 @@ namespace Google.Apis.Tests.Apis.Upload
                         var bytesStream = new MemoryStream();
                         await request.InputStream.CopyToAsync(bytesStream);
                         var data = bytesStream.ToArray();
+                        if (TransientErrorsRemaining > 0)
+                        {
+                            // Nothing from this request is persisted.
+                            TransientErrorsRemaining--;
+                            response.StatusCode = 503;
+                            return Encoding.UTF8.GetBytes("{\"error\":{\"code\":503,\"message\":\"Simulated transient error\"}}");
+                        }
                         if (IsCompleted)
                         {
                             response.StatusCode = 200;
@@ -111,6 +123,28 @@ namespace Google.Apis.Tests.Apis.Upload
         {
             public string Id { get; set; }
             public string Size { get; set; }
+        }
+
+        /// <summary>
+        /// Creates an uploader for an initiated session that uses the service's HTTP client, which retries 503
+        /// responses with exponential back-off (the default for a client service, and what StorageClient uses).
+        /// </summary>
+        private static async Task<ResumableUpload> CreateRetryingUploaderAsync(MockClientService service)
+        {
+            var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+            var sessionUri = await tmpUploader.InitiateSessionAsync();
+            return ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null,
+                new ResumableUploadOptions { HttpClient = service.HttpClient });
+        }
+
+        private static byte[] CreatePatternedData(int length)
+        {
+            var data = new byte[length];
+            for (int i = 0; i < length; i++)
+            {
+                data[i] = (byte)(i % 251);
+            }
+            return data;
         }
 
         [Fact]
@@ -898,6 +932,120 @@ namespace Google.Apis.Tests.Apis.Upload
 
                 Assert.Equal(requestsAfterUpload, server.ReceivedContentRanges.Count);
                 Assert.Equal(UploadStatus.Completed, uploader.GetProgress().Status);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_TransientServerError_RetriesSameRangeAndContent()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var uploader = await CreateRetryingUploaderAsync(service);
+                byte[] chunkData = CreatePatternedData(ResumableUpload.MinimumChunkSize);
+                using var stream = new MemoryStream(chunkData);
+                server.TransientErrorsRemaining = 1;
+
+                var progress = await uploader.UploadChunkAsync(stream, isFinalChunk: false, rangeStart: 0);
+
+                Assert.Equal(UploadStatus.Uploading, progress.Status);
+                Assert.Null(progress.Exception);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, progress.BytesSent);
+                // The retry re-sends the same range with the full content, rewound to the chunk start.
+                Assert.Equal(new[] { "bytes 0-262143/*", "bytes 0-262143/*" }, server.ReceivedContentRanges);
+                Assert.Equal(chunkData, server.ReceivedBytes);
+                Assert.Equal(chunkData.Length, stream.Position);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_FinalChunk_TransientServerError_Completes()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var uploader = await CreateRetryingUploaderAsync(service);
+                byte[] chunkData = CreatePatternedData(100);
+                using var stream = new MemoryStream(chunkData);
+                server.TransientErrorsRemaining = 1;
+
+                var progress = await uploader.UploadChunkAsync(stream, isFinalChunk: true, totalKnownSize: 100, rangeStart: 0);
+
+                Assert.Equal(UploadStatus.Completed, progress.Status);
+                Assert.Equal(100, progress.BytesSent);
+                Assert.Equal(new[] { "bytes 0-99/100", "bytes 0-99/100" }, server.ReceivedContentRanges);
+                Assert.Equal(chunkData, server.ReceivedBytes);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_NonSeekableStream_TransientServerError_RetriesBufferedContent()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var uploader = await CreateRetryingUploaderAsync(service);
+                byte[] chunkData = CreatePatternedData(ResumableUpload.MinimumChunkSize);
+                var nonSeekableStream = new UnknownSizeMemoryStream(chunkData);
+                server.TransientErrorsRemaining = 1;
+
+                var progress = await uploader.UploadChunkAsync(nonSeekableStream, isFinalChunk: false, rangeStart: 0);
+
+                Assert.Equal(UploadStatus.Uploading, progress.Status);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, progress.BytesSent);
+                // The non-seekable stream was read once into a buffer; the retry is sent from that buffer.
+                Assert.Equal(2, server.ReceivedContentRanges.Count);
+                Assert.Equal(chunkData, server.ReceivedBytes);
+            }
+        }
+
+        [Fact]
+        public async Task TestQueryAndFinalize_TransientServerError_Retried()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var uploader = await CreateRetryingUploaderAsync(service);
+                byte[] chunkData = CreatePatternedData(ResumableUpload.MinimumChunkSize);
+                using var stream = new MemoryStream(chunkData);
+                Assert.Equal(UploadStatus.Uploading, (await uploader.UploadChunkAsync(stream, isFinalChunk: false, rangeStart: 0)).Status);
+
+                server.TransientErrorsRemaining = 1;
+                var status = await uploader.QueryUploadStatusAsync();
+                Assert.Equal(UploadStatus.Uploading, status.Status);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, status.BytesSent);
+
+                server.TransientErrorsRemaining = 1;
+                var finalStatus = await uploader.FinalizeUploadAsync(ResumableUpload.MinimumChunkSize);
+                Assert.Equal(UploadStatus.Completed, finalStatus.Status);
+                Assert.Equal(ResumableUpload.MinimumChunkSize, finalStatus.BytesSent);
+
+                Assert.Equal(
+                    new[] { "bytes 0-262143/*", "bytes */*", "bytes */*", "bytes */262144", "bytes */262144" },
+                    server.ReceivedContentRanges);
+            }
+        }
+
+        [Fact]
+        public async Task TestUploadChunk_TransientServerError_WithoutRetryingClient_ReturnsFailed()
+        {
+            using (var server = new ManualChunkServer(_server))
+            using (var service = new MockClientService(server.HttpPrefix))
+            {
+                var tmpUploader = new TestResumableUpload(service, "ManualChunk", "POST", Stream.Null, "text/plain", 100);
+                var sessionUri = await tmpUploader.InitiateSessionAsync();
+                // No HttpClient option: the default client has no back-off handler, so a 503 is not retried.
+                var uploader = ResumableUpload.CreateFromUploadUri(sessionUri, Stream.Null);
+                using var stream = new MemoryStream(CreatePatternedData(ResumableUpload.MinimumChunkSize));
+                server.TransientErrorsRemaining = 1;
+
+                var progress = await uploader.UploadChunkAsync(stream, isFinalChunk: false, rangeStart: 0);
+
+                Assert.Equal(UploadStatus.Failed, progress.Status);
+                var ex = Assert.IsType<GoogleApiException>(progress.Exception);
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, ex.HttpStatusCode);
+                Assert.Single(server.ReceivedContentRanges);
+                Assert.Empty(server.ReceivedBytes);
             }
         }
     }
